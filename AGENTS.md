@@ -14,7 +14,7 @@ Use Python 3.13.18 for project tooling. Before invoking a tool that requires Git
 ## Issues, commits, and pull requests
 - Before starting work, search for a matching issue. Reuse it, or create an issue assigned to `MarsLuay` before referencing it in a commit or pull request; do not link nonexistent issue numbers.
 - Split large or multi-scope work into multiple focused issues and small commits, one issue per independent work item. Reference the relevant issue in each commit and PR, and keep unrelated work out of each change.
-- Pushing to a task branch does not require a PR. Open a PR only when proposing that branch's changes for merging into `main`; changes intended for `main` must go through a PR.
+- Pushing to a task branch does not require a PR. Open a PR only when proposing that branch's changes for merging into `main`; changes intended for `main` must go through a PR. After opening a PR intended for `main`, verify its diff and required checks, then merge it as soon as GitHub marks it mergeable; do not wait for optional review, and never bypass required checks or branch protections.
 - Close an issue only after its associated work is pushed and verified, and its resolving PR is merged when applicable. Use a closing keyword only if the PR fully resolves the issue.
 
 ## Branch synchronization and push recovery
