@@ -25,4 +25,19 @@ The interface will own headset connection management, data acquisition, multi-he
 - Testing - ruff + pytest
 - Deployment - pyside6-deploy
 
-1. Do market research and see if there are existing open source interfaces that we can look at for the best architecture
+### Open-source references
+
+Keep the custom PySide6/QML interface, modular game launcher, and TCP + MessagePack game boundary. Reuse BrainFlow's `BoardShim` and `DataFilter` for replaceable board acquisition and signal processing, including its file-stream/playback patterns where compatible. For optional external/network LSL input, use MNE-LSL's ring-buffer, timestamp-correction, and recovery patterns as references, not as required hardware or game transport.
+
+- https://github.com/brainflow-dev/brainflow
+- https://github.com/mne-tools/mne-lsl
+
+### EEG processing and game input
+
+The interface owns the full signal pipeline: acquisition, preprocessing and feature extraction, and classification. Games can receive any combination of raw EEG samples, processed features, and interpreted actions over TCP + MessagePack; game processes consume these outputs rather than doing EEG processing or classification themselves. Interpreted actions come from the classifier; band power alone is not a focus label.
+
+### Recording and calibration
+
+Raw EEG recording is off by default and requires explicit consent from every participant being recorded. With consent, save session-scoped recordings for replay, debugging, or classifier training.
+
+During gameplay and normal signal use, calibration runs automatically and continuously, adapting baseline estimates, normalization, and drift compensation. It requires no manual calibration or persistent individual profiles; keep adaptive state session-scoped. Calibration effectiveness requires experimental validation.
