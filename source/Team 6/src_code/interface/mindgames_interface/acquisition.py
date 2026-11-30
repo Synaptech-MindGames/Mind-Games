@@ -1,0 +1,262 @@
+"""Background acquisition worker and QML-facing EEG controller."""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+from PySide6.QtCore import Property, QObject, QThread, Signal, Slot
+from PySide6.QtWidgets import QFileDialog
+
+from .models import EegSnapshot, StreamMetadata
+from .processing import EegProcessor
+from .session_store import SessionStore
+from .sources import CsvReplaySource, EegSource, LslEegSource
+
+
+class AcquisitionWorker(QThread):
+    metadataReady = Signal(object)
+    snapshotReady = Signal(object)
+    statusReady = Signal(str)
+
+    def __init__(self, source_factory: Callable[[], EegSource], parent=None) -> None:
+        super().__init__(parent)
+        self._source_factory = source_factory
+        self._stop_requested = threading.Event()
+
+    def request_stop(self) -> None:
+        self._stop_requested.set()
+
+    def run(self) -> None:
+        source: EegSource | None = None
+        try:
+            source = self._source_factory()
+            metadata = source.connect()
+            self.metadataReady.emit(metadata)
+            processor = EegProcessor(
+                metadata.name,
+                metadata.sample_rate,
+                metadata.channel_count,
+            )
+            self.statusReady.emit(f"Connected · {metadata.name}")
+            while not self._stop_requested.is_set():
+                samples, timestamps = source.read_chunk()
+                if samples.shape[0] == 0:
+                    if getattr(source, "finished", False):
+                        self.statusReady.emit("Replay finished")
+                        break
+                    continue
+                snapshot = processor.consume(samples, timestamps)
+                if snapshot is not None:
+                    self.snapshotReady.emit(snapshot)
+                if source.pace_replay and metadata.sample_rate:
+                    self._stop_requested.wait(samples.shape[0] / metadata.sample_rate)
+        except Exception as error:
+            self.statusReady.emit(f"EEG source error: {error}")
+        finally:
+            if source is not None:
+                try:
+                    source.close()
+                except Exception as error:
+                    self.statusReady.emit(f"Source closed with an error: {error}")
+            if self._stop_requested.is_set():
+                self.statusReady.emit("Stopped")
+
+
+class EegController(QObject):
+    """QML-facing state. The acquisition loop always runs outside the GUI thread."""
+
+    statusChanged = Signal()
+    snapshotChanged = Signal()
+    snapshotAvailable = Signal(object)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._worker: AcquisitionWorker | None = None
+        self._status = "Choose a CSV replay or connect to an LSL EEG stream"
+        self._source_name = "—"
+        self._sample_rate: int | None = None
+        self._channel_count = 0
+        self._sample_count = 0
+        self._waveform: list[float] = []
+        self._band_powers: dict[str, float] = {}
+        self._analysis_status = "No signal"
+        self._quality_status = "Not connected"
+        self._store: SessionStore | None = None
+        self._session_id: str | None = None
+
+    @Property(str, notify=statusChanged)
+    def status(self) -> str:
+        return self._status
+
+    @Property(str, notify=snapshotChanged)
+    def sourceName(self) -> str:
+        return self._source_name
+
+    @Property(str, notify=snapshotChanged)
+    def sampleRateText(self) -> str:
+        return f"{self._sample_rate} Hz" if self._sample_rate is not None else "Irregular / unknown"
+
+    @Property(str, notify=snapshotChanged)
+    def channelCountText(self) -> str:
+        return str(self._channel_count) if self._channel_count else "—"
+
+    @Property(str, notify=snapshotChanged)
+    def sampleCountText(self) -> str:
+        return f"{self._sample_count:,}"
+
+    @Property("QVariantList", notify=snapshotChanged)
+    def waveform(self) -> list[float]:
+        return self._waveform
+
+    @Property(str, notify=snapshotChanged)
+    def analysisStatus(self) -> str:
+        return self._analysis_status
+
+    @Property(str, notify=snapshotChanged)
+    def qualityStatus(self) -> str:
+        return self._quality_status
+
+    @Property(str, notify=snapshotChanged)
+    def thetaText(self) -> str:
+        return self._format_band("theta")
+
+    @Property(str, notify=snapshotChanged)
+    def alphaText(self) -> str:
+        return self._format_band("alpha")
+
+    @Property(str, notify=snapshotChanged)
+    def betaText(self) -> str:
+        return self._format_band("beta")
+
+    def _format_band(self, name: str) -> str:
+        value = self._band_powers.get(name)
+        return f"{value:.3f}" if value is not None else "—"
+
+    def _set_status(self, value: str) -> None:
+        self._status = value
+        self.statusChanged.emit()
+
+    @Slot(str)
+    def connectLsl(self, stream_name: str = "") -> None:
+        self._start_source(lambda: LslEegSource(stream_name))
+
+    @Slot()
+    def openReplay(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            None,
+            "Choose EEG recording",
+            str(Path.cwd()),
+            "CSV recordings (*.csv);;All files (*)",
+        )
+        if path:
+            self.startReplay(path)
+
+    @Slot(str)
+    def startReplay(self, path: str) -> None:
+        if path:
+            self._start_source(lambda: CsvReplaySource(path))
+
+    @Slot()
+    def stop(self) -> None:
+        worker = self._worker
+        if worker is None:
+            self._set_status("Stopped")
+            return
+        worker.request_stop()
+        if worker.isRunning() and not worker.wait(2500):
+            self._set_status("Stopping EEG source…")
+            return
+        if self._worker is worker:
+            self._finish_session()
+            self._worker = None
+        self._set_status("Stopped")
+
+    @Slot()
+    def shutdown(self) -> None:
+        worker = self._worker
+        if worker is None:
+            return
+        worker.request_stop()
+        if worker.isRunning():
+            worker.wait(6000)
+        if self._worker is worker and not worker.isRunning():
+            self._finish_session()
+            self._worker = None
+
+    def _start_source(self, source_factory: Callable[[], EegSource]) -> None:
+        current_worker = self._worker
+        if current_worker is not None:
+            if current_worker.isRunning():
+                current_worker.request_stop()
+                if not current_worker.wait(2500):
+                    self._set_status("Current EEG source is still stopping; try again")
+                    return
+            self._finish_session()
+            self._worker = None
+        self._sample_count = 0
+        self._sample_rate = None
+        self._channel_count = 0
+        self._waveform = []
+        self._band_powers = {}
+        self._analysis_status = "Waiting for source"
+        self._quality_status = "Not connected"
+        worker = AcquisitionWorker(source_factory)
+        self._worker = worker
+        worker.metadataReady.connect(self._on_metadata)
+        worker.snapshotReady.connect(self._on_snapshot)
+        worker.statusReady.connect(self._on_worker_status)
+        worker.finished.connect(self._on_worker_finished)
+        self._set_status("Connecting…")
+        worker.start()
+        self.snapshotChanged.emit()
+
+    @Slot(object)
+    def _on_metadata(self, metadata: StreamMetadata) -> None:
+        if self.sender() is not self._worker:
+            return
+        self._source_name = metadata.name
+        self._sample_rate = metadata.sample_rate
+        self._channel_count = metadata.channel_count
+        try:
+            self._store = SessionStore()
+            self._session_id = self._store.start_session(metadata.name)
+        except Exception as error:
+            self._set_status(f"Connected · session metadata unavailable: {error}")
+        self.snapshotChanged.emit()
+
+    @Slot(object)
+    def _on_snapshot(self, snapshot: EegSnapshot) -> None:
+        if self.sender() is not self._worker:
+            return
+        self._sample_count = snapshot.sample_count
+        self._waveform = list(snapshot.waveform)
+        self._band_powers = dict(snapshot.band_powers)
+        self._analysis_status = snapshot.analysis_status
+        self._quality_status = (
+            "Invalid numeric samples · chunk discarded"
+            if snapshot.quality == "invalid_samples"
+            else "Finite numeric samples · electrode quality not assessed"
+        )
+        self.snapshotChanged.emit()
+        self.snapshotAvailable.emit(snapshot)
+
+    @Slot(str)
+    def _on_worker_status(self, status: str) -> None:
+        if self.sender() is self._worker:
+            self._set_status(status)
+
+    @Slot()
+    def _on_worker_finished(self) -> None:
+        if self.sender() is self._worker:
+            self._finish_session()
+            self._worker = None
+
+    def _finish_session(self) -> None:
+        if self._store is not None and self._session_id is not None:
+            try:
+                self._store.end_session(self._session_id)
+            except Exception as error:
+                self._set_status(f"Could not close session metadata: {error}")
+            self._session_id = None

@@ -1,0 +1,41 @@
+# Team 6 EEG Interface
+
+A Python 3.13 prototype for the interface proposed in `../../docs/interface.md`. It keeps EEG acquisition, feature extraction, the QML UI, and game processes in separate modules so games can be developed independently.
+
+## Set up
+
+From this directory, using the project's required Python 3.13.18:
+
+```sh
+python -m venv .venv
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+# macOS/Linux: source .venv/bin/activate
+python -m pip install -e ".[dev]"
+```
+
+Run the interface with `mindgames-interface run` (or `python -m mindgames_interface`). Run `mindgames-interface doctor` to check Python dependencies and discover LSL EEG streams.
+
+## Try it without a headset
+
+Choose **Replay CSV** and select `../S1R1I1_1.csv`. The replay reader accepts a header followed by either 16 channel columns or a sample-index column plus 16 channels. It plays at the file's configured sample rate (125 Hz by default). This is a transport/UI smoke test, not a validation of a focus classifier.
+
+For live input, publish a Lab Streaming Layer stream with content type `EEG`. The interface connects automatically if exactly one EEG stream is present. If several are visible, enter the exact stream name first. LSL clock synchronization is applied to timestamps; an irregular/unspecified sample rate is displayed but is not used for frequency features.
+
+## Signal interpretation
+
+BrainFlow's `DataFilter` filters a rolling four-second window and calculates normalized theta (4–8 Hz), alpha (8–13 Hz), and beta (13–30 Hz) band powers. The UI does **not** turn these into a focus/relaxation score: those interpretations require a separate, validated experiment. A valid numeric stream is not the same as good electrode contact; this prototype only detects malformed/non-finite data and does not claim clinical or artifact-quality assessment. The waveform is drawn with Qt Quick Canvas for the first prototype; Qt Graphs migration is deferred because `GraphsView` crashed with the installed Qt 6.12 runtime during its smoke test.
+
+## Mini-game boundary
+
+The interface starts registered child processes with Qt `QProcess`. Add a Python or Rust game to `mindgames_interface/games.json` using a `program` and an argument array; `{python}` selects the current interpreter, while executable paths may be absolute or relative to the interface directory. Optional `working_directory` is also relative to that directory. The launcher passes the loopback endpoint in `MINDGAMES_HOST` and `MINDGAMES_PORT` plus a one-time `MINDGAMES_TOKEN`. Games first send a version-1 MessagePack `hello` frame with that token. Frames use a four-byte unsigned big-endian payload length followed by one MessagePack map. Version 1 EEG messages contain a timestamp, sample count/rate, latest channel values, normalized band powers, and a transport-validity label. Arguments are passed directly to `QProcess`; no shell command is used. The protocol smoke-test client is `mindgames_interface.games.protocol_demo`.
+
+Raw EEG is sent to a connected game only as the latest channel sample; it is not written to disk. SQLite stores only local session start/end metadata and source labels, under the current user's application-data directory.
+
+## Checks
+
+```sh
+ruff check .
+pytest
+```
+
+The tests use replay/synthetic data and do not need an EEG headset. Live LSL validation still requires an LSL EEG outlet on the local network.
