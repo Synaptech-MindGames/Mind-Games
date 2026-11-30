@@ -6,15 +6,18 @@ We originally decided with Python as the language to use (it's extremely easy to
 
 And the interface should be able to launch minigames made in python and rust for now, with other adaptors potentially added later
 
-This interface is also going to be how the EEGs connect connect to the games. It'll basically take the ifno from the BCI's, and then feed it into the games themselves. It will use the brainflow library for this
+The interface will own headset connection management, data acquisition, multi-headset management, and reconnection. BrainFlow is the embedded, replaceable hardware backend; LSL is only an optional path for external or network EEG streams. The interface sends EEG data to games using TCP + MessagePack.
 
-- EEG Data - Brainflow
+- EEG acquisition - BrainFlow (embedded, replaceable hardware backend)
+- Optional EEG streaming - LSL (external or network sources)
+- Wireless hardware - Prefer wireless USB dongles over the Wi-Fi Shield
+- Four-headset compatibility and performance - Require hardware validation
 - Language - Python 3.13
 - Graphical Framework - PySide6
 - UI - Qt Quick / QML
 - Numerical Processing - NumPy
 - Signal Processing - BrainFlow DataFilter + SciPy
-- Launcher-to-game - TCP + MessagePack
+- Interface-to-game - TCP + MessagePack
 - Game launching - QProcess
 - Database - SQLite (built-in sqlite3)
 - CLI for AI - Typer
@@ -23,5 +26,3 @@ This interface is also going to be how the EEGs connect connect to the games. It
 - Deployment - pyside6-deploy
 
 1. Do market research and see if there are existing open source interfaces that we can look at for the best architecture
-
-2. Find the best streaming thing (If there's a better alternative than LSL)
