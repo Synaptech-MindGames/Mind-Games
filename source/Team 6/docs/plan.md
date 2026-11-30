@@ -4,28 +4,31 @@
 
 ### Current to do
 
-- There are two wireless modes, figure out which one we will use and focus on depending on accuracy and the frequenies it allows us
+- Prefer wireless USB dongles over the Wi-Fi Shield; verify reliability, sample rate, and reconnection with the target headset.
 - Brainstorm games with these frequencies afterwords
 - Figure out the different types of focus
 - Figure out how motor movement influences these frequencies
 
 
-### Download EEG Software
+### EEG acquisition and streaming
 
-There are two programs
-OpenBCI GUI 
-    - Receives the data from the EEG and puts it into csv files but DOES NOT stream to programs
+OpenBCI GUI
+    - Can be used for manual inspection and CSV recording; it is not the required interface acquisition path.
+BrainFlow
+    - Embedded, replaceable hardware backend. The interface owns headset connection management, data acquisition, multi-headset management, and reconnection.
 LSL
-    - Adds an option to do direct data streaming from the GUi to your programs
+    - Optional for external or network EEG streams; direct hardware acquisition does not depend on it.
+Interface-to-game
+    - TCP + MessagePack.
+
+Four-headset compatibility and performance require hardware validation.
 
 We are going to request a bunch of csv's and txt files for different situations to test with our version of mindball.
 
 This way we can actually test our program before we do live testing.
 
 - https://openbci.com/downloads
-    - Actually receives the data 
 - https://github.com/sccn/labstreaminglayer
-    - Takes a live 
 
 ### Objective 1: Figure out exactly what research we can do while Team 4 is working their magic
 

@@ -2,7 +2,7 @@
 
 the core of the project.
 
-so as decided in interface, we need to make the game modular with the interface. which means the interface needs to be created first...
+so as decided in interface, the game should be modular; the interface owns BrainFlow headset acquisition and sends game data over TCP + MessagePack.
 
 But its chill. we thrive under unpaid volunteer work.
 
