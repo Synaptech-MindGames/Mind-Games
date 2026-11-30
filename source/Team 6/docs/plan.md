@@ -40,25 +40,25 @@ This way we can actually test our program before we do live testing.
 
 1. Delta
     - 0.5–4 Hz
-    - Associated with ___
+    - Associated mainly with slow-wave sleep/drowsiness; not a specific focus signal
 2. Theta
     - 4–8 Hz
-    - Associated with ___
+    - Can vary with working-memory/task demands; not uniquely tied to focus
 3. Alpha
     - 8–13 Hz
-    - Associated with ___
+    - Often decreases in task-relevant areas during attention; context and location matter
 4. Mu (sensorimotor)
     - 8–13 Hz
-    - Associated with ___
+    - Sensorimotor rhythm that often decreases during movement or motor imagery
 5. Beta
     - 13–30 Hz
-    - Associated with ___
+    - Sensorimotor/cognitive activity; changes are task-dependent, not a standalone focus measure
 6. Low gamma
     - 30–45 Hz
-    - Associated with ___
+    - Scalp readings in this range are easily contaminated by muscle activity
 7. Higher gamma
     - 45–62.5 Hz
-    - Associated with ___
+    - No validated focus association established here; 62.5 Hz is the Nyquist limit only at 125 Hz sampling
 
 #### Different types of established focus
 
@@ -80,11 +80,11 @@ This way we can actually test our program before we do live testing.
 #### Motor Movements
 
 1. Hand closing/opening
-    - Affects ___
+    - Affects sensorimotor mu/beta activity, with possible muscle and electrode-motion artifacts; not a focus-specific marker
 2. Foot moving up and down. (right AND left)
-    - Affects ___
-3. 
-    - Affects ___
+    - Affects sensorimotor activity and movement artifacts; exact effects depend on task and channels
+3. Left/right hand motor imagery
+    - May change sensorimotor mu/beta activity; requires labeled trials and target-headset validation
 
 ## Phase 2
 
