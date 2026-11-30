@@ -5,7 +5,7 @@ This is a team project split into 2 phases.
 ## Tool prerequisites
 Use Python 3.13.18 for project tooling. Before invoking a tool that requires Git or Python, check that Git and Python 3.13.18 are installed. Automatically install whichever is missing, then retry the tool.
 
-- All projects interface with Lab Streaming Layer (LSL) (https://github.com/sccn/labstreaminglayer); consult its documentation and source for exact APIs when creating programs.
+- Follow the relevant team's documentation when selecting libraries, tools, and architecture. Where that documentation is missing or does not specify a solution, research the best relevant open-source repositories and use their implementations as references. Consult the selected tools' documentation and source for exact APIs when creating programs.
 
 ## Change and verification rules
 - For code or documentation changes, make the smallest complete, working addition and avoid unrelated refactoring.
