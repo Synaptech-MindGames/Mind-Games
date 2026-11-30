@@ -5,7 +5,7 @@ This is a team project split into 2 phases.
 ## Tool prerequisites
 Use Python 3.13.18 for project tooling. Before invoking a tool that requires Git or Python, check that Git and Python 3.13.18 are installed. Automatically install whichever is missing, then retry the tool.
 
-- All projects interface with Lab Streaming Layer (LSL) (https://github.com/sccn/labstreaminglayer); consult its documentation and source for exact APIs when creating programs.
+- Follow the relevant team's documentation when selecting libraries, tools, and architecture. Where that documentation is missing or does not specify a solution, research the best relevant open-source repositories and use their implementations as references. Consult the selected tools' documentation and source for exact APIs when creating programs.
 
 ## Change and verification rules
 - For code or documentation changes, make the smallest complete, working addition and avoid unrelated refactoring.
@@ -14,7 +14,7 @@ Use Python 3.13.18 for project tooling. Before invoking a tool that requires Git
 ## Issues, commits, and pull requests
 - Before starting work, search for a matching issue. Reuse it, or create an issue assigned to `MarsLuay` before referencing it in a commit or pull request; do not link nonexistent issue numbers.
 - Split large or multi-scope work into multiple focused issues and small commits, one issue per independent work item. Reference the relevant issue in each commit and PR, and keep unrelated work out of each change.
-- Pushing to a task branch does not require a PR. Open a PR only when proposing that branch's changes for merging into `main`; changes intended for `main` must go through a PR.
+- Pushing to a task branch does not require a PR. Open a PR only when proposing that branch's changes for merging into `main`; changes intended for `main` must go through a PR. After opening a PR intended for `main`, verify its diff and required checks, then merge it as soon as GitHub marks it mergeable; do not wait for optional review, and never bypass required checks or branch protections.
 - Close an issue only after its associated work is pushed and verified, and its resolving PR is merged when applicable. Use a closing keyword only if the PR fully resolves the issue.
 
 ## Branch synchronization and push recovery
