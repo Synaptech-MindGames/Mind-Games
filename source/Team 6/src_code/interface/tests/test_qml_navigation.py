@@ -230,6 +230,24 @@ def test_home_cards_open_their_sections_and_home_returns(
     assert root.findChild(QObject, "playSectionButton") is not None
 
 
+def test_home_section_options_are_stacked_vertically(qml_window) -> None:
+    application, _engine, root, _games = qml_window
+    QTest.qWait(50)
+    application.processEvents()
+
+    options = _find_qml_item(root, "homeSectionOptions")
+    play = _find_qml_item(root, "playSectionButton")
+    connect = _find_qml_item(root, "connectSectionButton")
+    review = _find_qml_item(root, "reviewSectionButton")
+    assert options is not None
+    assert play is not None and connect is not None and review is not None
+    assert play.y() + play.height() <= connect.y()
+    assert connect.y() + connect.height() <= review.y()
+    assert play.x() == pytest.approx(connect.x(), abs=1)
+    assert play.width() == pytest.approx(connect.width(), abs=1)
+    assert connect.width() == pytest.approx(review.width(), abs=1)
+
+
 def test_game_banners_fill_row_and_launch_matching_game(qml_window) -> None:
     application, _engine, root, games = qml_window
     root.findChild(QObject, "playSectionButton").click()
