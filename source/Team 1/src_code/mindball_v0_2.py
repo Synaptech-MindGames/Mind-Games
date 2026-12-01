@@ -44,7 +44,7 @@ SETTLE_SECONDS = 5          # ignore the start of each phase
 
 # --- Electrodes ---
 SCORE_CHANNELS = ["O1", "O2", "P3", "P4"]   # back of head: strongest alpha
-BLINK_CHANNELS = ["Fp1", "Fp2"]             # above eyes: only to detect blinks
+BLINK_CHANNELS = ["Fp1", "Fp2"]             # For blinks. Update: we won't use.
 MIN_GOOD_CHANNELS = 2       # fewer clean electrodes than this = bad window
 
 # --- Individual alpha peak (IAF) ---
