@@ -8,6 +8,7 @@ from collections.abc import Callable
 import numpy as np
 from numpy.typing import NDArray
 
+from .features import extract_time_domain_features
 from .models import EegSnapshot
 
 BANDS: tuple[tuple[str, float, float], ...] = (
@@ -77,7 +78,13 @@ class EegProcessor:
         self._latest_channels: tuple[float, ...] = ()
         self._band_powers: tuple[tuple[str, float], ...] = ()
         self._band_variation: tuple[tuple[str, float], ...] = ()
+        self._task_feature_names: tuple[str, ...] = ()
+        self._task_features: tuple[tuple[str, float], ...] = ()
         self._analysis_failure: str | None = None
+
+    def set_task_feature_names(self, feature_names: tuple[str, ...]) -> None:
+        """Select additional per-channel features for the next rolling window."""
+        self._task_feature_names = tuple(feature_names)
 
     def consume(
         self,
@@ -99,6 +106,7 @@ class EegProcessor:
             return None
 
         self._sample_count += data.shape[0]
+        self._task_features = ()
         timestamp = float(times[-1])
         if not np.isfinite(timestamp) or not np.isfinite(data).all():
             return self._snapshot(
@@ -110,6 +118,19 @@ class EegProcessor:
         self._latest_channels = tuple(float(value) for value in data[-1])
         self._waveform.extend(float(value) for value in data[:, 0])
         self._window.extend(row.copy() for row in data)
+        window = None
+        if (
+            self.sample_rate is not None
+            and self.sample_rate > 0
+            and self._window_size > 0
+            and len(self._window) >= self._window_size
+        ):
+            window = np.ascontiguousarray(np.asarray(self._window), dtype=np.float64)
+            self._task_features = extract_time_domain_features(
+                window,
+                self._task_feature_names,
+                self.sample_rate,
+            )
 
         if self.sample_rate is None or self.sample_rate < 64:
             message = "Frequency features require a regular sample rate of at least 64 Hz"
@@ -119,13 +140,13 @@ class EegProcessor:
         elif self._analysis_failure is not None:
             message = self._analysis_failure
         else:
-            message = self._calculate_band_powers()
+            assert window is not None
+            message = self._calculate_band_powers(window)
 
         return self._snapshot(timestamp, "finite_samples_only", message)
 
-    def _calculate_band_powers(self) -> str:
+    def _calculate_band_powers(self, window: NDArray[np.float64]) -> str:
         assert self.sample_rate is not None
-        window = np.ascontiguousarray(np.asarray(self._window), dtype=np.float64)
         try:
             powers, variation = self._bandpower_fn(window, self.sample_rate)
             if len(powers) != len(BANDS) or len(variation) != len(BANDS):
@@ -155,4 +176,5 @@ class EegProcessor:
             band_variation=self._band_variation,
             quality=quality,
             analysis_status=analysis_status,
+            task_features=self._task_features,
         )

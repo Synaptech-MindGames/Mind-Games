@@ -168,6 +168,7 @@ class TaskActionPipeline:
         available.update(
             (f"{name}_variation", value) for name, value in snapshot.band_variation
         )
+        available.update(snapshot.task_features)
         if any(name not in available for name in task.feature_names):
             return self._abstain(snapshot, task, "Required task features are unavailable")
         try:
