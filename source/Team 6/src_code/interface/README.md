@@ -54,9 +54,9 @@ The `mindgames` console command (also available as `mindgames-interface`) is ins
 
 ## Try it without a headset
 
-Choose **Replay CSV** and select `../S1R1I1_1.csv`. The replay reader accepts a header followed by either 16 channel columns or a sample-index column plus 16 channels. It plays at the file's configured sample rate (125 Hz by default). This is a transport/UI smoke test, not a validation of a focus classifier.
+From the home screen, choose **Connect**, then **Choose CSV replay** and select `../S1R1I1_1.csv`. Choose **Review** to inspect the replayed waveform and signal summaries. The replay reader accepts a header followed by either 16 channel columns or a sample-index column plus 16 channels. It plays at the file's configured sample rate (125 Hz by default). This is a transport/UI smoke test, not a validation of a focus classifier.
 
-To exercise BrainFlow without a headset, enter board ID `-1` and select **Connect BrainFlow**; this uses BrainFlow's Synthetic Board and does not represent real EEG. For hardware, enter the board ID listed by BrainFlow and its optional serial port. Device-specific connection parameters must match that board's BrainFlow configuration.
+To exercise BrainFlow without a headset, choose **Connect**, enter board ID `-1`, and select **Connect BrainFlow**; this uses BrainFlow's Synthetic Board and does not represent real EEG. For hardware, enter the board ID listed by BrainFlow and its optional serial port. Device-specific connection parameters must match that board's BrainFlow configuration. Choose **Play** to select and launch a mini-game.
 
 For the current prototype's LSL input, publish a Lab Streaming Layer stream with content type `EEG`. The interface connects automatically if exactly one EEG stream is present. If several are visible, enter the exact stream name first. LSL clock synchronization is applied to timestamps; an irregular/unspecified sample rate is displayed but is not used for frequency or rolling-window task features.
 
