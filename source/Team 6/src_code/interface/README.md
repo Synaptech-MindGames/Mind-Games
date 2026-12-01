@@ -31,7 +31,7 @@ BrainFlow's `DataFilter` filters a rolling four-second window and calculates nor
 
 The target real-time stack centralizes BrainFlow DataFilter, NumPy, and SciPy in the interface, with each filter/feature stage performed once. MNE-Python is reserved for offline research, advanced signal analysis, and algorithm validation. MNE-RT's `AdaptiveLMSFilter`, `ASRDenoiser`, and `ORICA` remain experimental candidates to adapt to BrainFlow chunks without adopting its MNE-LSL stream layer; these methods are not part of the current prototype.
 
-The target interface keeps preprocessing and classification centralized. Calibration will continuously adapt baseline estimates, normalization, and drift compensation during gameplay and normal signal use, without manual calibration or persistent individual profiles. Its effectiveness requires experimental validation; this prototype has no classifier or adaptive calibration.
+The target interface keeps preprocessing and classification centralized, with interchangeable task-specific candidates: Scikit-learn for traditional models, PyTorch with Braindecode for advanced EEG-specific models, and River for online adaptation from reliable labels; MOABB supports benchmarking. Automatic selection and confidence fallback are task-specific, not based on a universal classifier. Calibration will continuously adapt baseline estimates, normalization, and drift compensation during gameplay and normal signal use, without manual calibration or persistent individual profiles. Its effectiveness requires experimental validation; this prototype has no classifier or adaptive calibration.
 
 ## Mini-game boundary
 

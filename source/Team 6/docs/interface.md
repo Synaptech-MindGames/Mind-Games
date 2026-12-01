@@ -17,6 +17,10 @@ The interface will own headset connection management, data acquisition, multi-he
 - UI - Qt Quick / QML
 - Real-time EEG processing - BrainFlow DataFilter + NumPy + SciPy (centralized in the interface)
 - Offline research/advanced analysis/algorithm validation - MNE-Python
+- Traditional EEG classification - Scikit-learn
+- Advanced EEG-specific models - PyTorch + Braindecode
+- Online model adaptation - River (reliable labeled feedback)
+- EEG benchmarking - MOABB
 - Interface-to-game - TCP + MessagePack
 - Game launching - QProcess
 - Database - SQLite (built-in sqlite3)
@@ -33,6 +37,11 @@ Keep the custom PySide6/QML interface, modular game launcher, and TCP + MessageP
 - https://github.com/mne-tools/mne-python
 - https://github.com/mne-tools/mne-lsl
 - https://github.com/mne-rt-org/mne-rt
+- https://github.com/scikit-learn/scikit-learn
+- https://github.com/pytorch/pytorch
+- https://github.com/braindecode/braindecode
+- https://github.com/online-ml/river
+- https://github.com/NeuroTechX/moabb
 
 ### EEG processing and game input
 
@@ -40,8 +49,12 @@ The interface owns the full signal pipeline: acquisition, preprocessing and feat
 
 Evaluate MNE-RT's `AdaptiveLMSFilter` for artifacts with a clean reference channel, `ASRDenoiser` for transient artifacts when an automatically available clean baseline is suitable, and `ORICA` for online source separation with experimentally validated artifact-component selection. Adapt these chunk-level algorithms to BrainFlow data without MNE-RT's LSL transport. Compare candidates on labeled replay data for artifact reduction, preservation of clean EEG/features, and latency/CPU; select the processing path experimentally and do not stack methods by default.
 
+Expose interchangeable classifiers through a common task-specific interface, with a separate candidate pool for each detection task: Scikit-learn for traditional EEG classification, PyTorch with Braindecode for advanced EEG-specific models, and River for online adaptation when reliable labels are available. Use MOABB for standardized offline benchmarking, then validate candidates on consented, task-labeled recordings with subject/session-separated splits where appropriate.
+
+Automatically select among candidates per task using held-out task-specific performance, calibrated confidence, latency, and resource cost; do not hardcode a universal winner. Emit an action only above its validated task confidence threshold; otherwise abstain and use the game's neutral/no-op fallback. Choose CPU or GPU per candidate from measured end-to-end benefit, retaining CPU execution where GPU offers no benefit.
+
 ### Recording and calibration
 
 Raw EEG recording is off by default and requires explicit consent from every participant being recorded. With consent, save session-scoped recordings for replay, debugging, or classifier training.
 
-During gameplay and normal signal use, calibration runs automatically and continuously, adapting baseline estimates, normalization, and drift compensation. It requires no manual calibration or persistent individual profiles; keep adaptive state session-scoped. Calibration effectiveness requires experimental validation.
+During gameplay and normal signal use, calibration runs automatically and continuously, adapting baseline estimates, normalization, and drift compensation. Keep calibration and River's online model state session-scoped; River updates require reliable task labels or feedback. Do not require manual calibration or persistent individual profiles. Calibration effectiveness and online adaptation require experimental validation.
