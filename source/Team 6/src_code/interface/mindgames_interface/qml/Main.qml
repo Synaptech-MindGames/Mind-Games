@@ -262,15 +262,13 @@ ApplicationWindow {
     Component {
         id: playPage
 
-        ScrollView {
+        Item {
             id: playScreen
             objectName: "playPage"
-            clip: true
-            contentWidth: availableWidth
 
             ColumnLayout {
-                width: playScreen.availableWidth
-                spacing: 16
+                anchors.fill: parent
+                spacing: 14
 
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -282,60 +280,95 @@ ApplicationWindow {
                         font.bold: true
                     }
                     Label {
-                        text: "Launch a mini-game and manage its session here."
+                        text: "Hover over a banner, then click anywhere on it to launch."
                         color: mutedColor
                         wrapMode: Text.Wrap
                     }
                 }
 
-                Rectangle {
+                RowLayout {
+                    id: gameBannerRow
+                    objectName: "gameBannerRow"
                     Layout.fillWidth: true
-                    implicitHeight: playControls.implicitHeight + 36
-                    radius: 14
-                    color: panelColor
+                    Layout.fillHeight: true
+                    spacing: 12
+                    visible: games.availableGames.length > 0
 
-                    ColumnLayout {
-                        id: playControls
-                        anchors.fill: parent
-                        anchors.margins: 18
-                        spacing: 12
+                    Repeater {
+                        id: gameBannerRepeater
+                        objectName: "gameBannerRepeater"
+                        model: games.availableGames
+                        delegate: Button {
+                            id: gameBanner
+                            objectName: "gameBanner_" + modelData.id
+                            property string gameId: modelData.id
+                            text: modelData.name
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.minimumWidth: 0
+                            Layout.preferredWidth: 1
+                            hoverEnabled: true
+                            enabled: !games.running
 
-                        Label {
-                            text: "MINI-GAME"
-                            color: mutedColor
-                            font.pixelSize: 11
-                            font.bold: true
-                        }
-                        ComboBox {
-                            id: gamePicker
-                            objectName: "gamePicker"
-                            Layout.fillWidth: true
-                            model: games.availableGames
-                            textRole: "name"
-                            valueRole: "id"
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Button {
-                                objectName: "launchGameButton"
-                                text: "Launch game"
-                                enabled: gamePicker.currentIndex >= 0 && !games.running
-                                onClicked: games.launchGame(gamePicker.currentValue)
+                            background: Rectangle {
+                                radius: 16
+                                color: gameBanner.down ? "#243847"
+                                      : gameBanner.hovered ? "#202d3a" : panelColor
+                                border.width: gameBanner.hovered ? 2 : 1
+                                border.color: gameBanner.hovered ? accentColor : "#344252"
                             }
-                            Button {
-                                objectName: "stopGameButton"
-                                text: "Stop game"
-                                enabled: games.running
-                                onClicked: games.stop()
+
+                            contentItem: ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 22
+                                spacing: 14
+                                Label {
+                                    text: "MINI-GAME"
+                                    color: accentColor
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                }
+                                Item { Layout.fillHeight: true }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: gameBanner.text
+                                    color: "#f4f7fb"
+                                    font.pixelSize: 28
+                                    font.bold: true
+                                    wrapMode: Text.Wrap
+                                }
+                                Rectangle {
+                                    objectName: "launchPrompt_" + gameBanner.gameId
+                                    Layout.fillWidth: true
+                                    implicitHeight: 52
+                                    radius: 10
+                                    color: accentColor
+                                    opacity: gameBanner.hovered && gameBanner.enabled ? 1 : 0
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: "Launch"
+                                        color: "#10151d"
+                                        font.pixelSize: 16
+                                        font.bold: true
+                                    }
+                                }
                             }
-                            Label {
-                                Layout.fillWidth: true
-                                text: games.status
-                                color: mutedColor
-                                elide: Text.ElideRight
-                            }
+
+                            onClicked: games.launchGame(gameId)
                         }
                     }
+
+                }
+
+                Label {
+                    objectName: "noGamesMessage"
+                    visible: games.availableGames.length === 0
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    text: "No games are available yet."
+                    color: mutedColor
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
                 }
 
                 Label {
