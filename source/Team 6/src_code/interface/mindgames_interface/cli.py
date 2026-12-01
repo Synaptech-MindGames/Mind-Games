@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.metadata
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -21,11 +22,50 @@ import typer
 app = typer.Typer(help="Team 6's modular EEG interface")
 DEV_ERROR_LOG_NAME = "dev-errors.log"
 PICO_PARK_PACKAGE_NAME = "mindgames-pico-park"
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _ACTIVE_DEV_ERROR_LOG: ContextVar[Path | None] = ContextVar("mindgames_dev_error_log", default=None)
 _DEV_FAILURE_RECORDED: ContextVar[bool] = ContextVar(
     "mindgames_dev_failure_recorded",
     default=False,
 )
+
+
+def _color_output_enabled() -> bool:
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("FORCE_COLOR") == "0" or os.environ.get("CLICOLOR") == "0":
+        return False
+    if os.environ.get("FORCE_COLOR") or os.environ.get("CLICOLOR_FORCE") not in (
+        None,
+        "",
+        "0",
+    ):
+        return True
+    if os.environ.get("TERM", "").lower() == "dumb":
+        return False
+    return bool(getattr(sys.stdout, "isatty", lambda: False)())
+
+
+def _colorize_command(arguments: list[str]) -> list[str]:
+    if not arguments or not _color_output_enabled():
+        return arguments
+
+    executable = arguments[0].replace("\\", "/").rsplit("/", 1)[-1].casefold()
+    if executable.endswith(".exe"):
+        executable = executable[:-4]
+    if executable == "cargo":
+        return [arguments[0], "--color", "always", *arguments[1:]]
+    if arguments[1:3] == ["-m", "ruff"]:
+        return [*arguments[:3], "--color", "always", *arguments[3:]]
+    return arguments
+
+
+def _echo_status(message: str, *, color: str = "cyan") -> None:
+    typer.secho(message, fg=color, bold=True, color=_color_output_enabled())
+
+
+def _echo_error(message: str) -> None:
+    typer.secho(message, fg="red", bold=True, err=True, color=_color_output_enabled())
 
 
 @app.command()
@@ -144,6 +184,7 @@ def _append_dev_error(
                     if isinstance(stream_output, bytes)
                     else stream_output
                 )
+                output_text = _ANSI_ESCAPE.sub("", output_text)
                 if output_text:
                     log.write(f"{stream_name}:\n")
                     log.write(output_text)
@@ -154,11 +195,11 @@ def _append_dev_error(
             log.flush()
             os.fsync(log.fileno())
     except OSError as error:
-        typer.echo(f"Could not persist development error log at {path}: {error}", err=True)
+        _echo_error(f"Could not persist development error log at {path}: {error}")
 
 
 def _echo_dev_error(message: str, working_directory: Path | None = None) -> None:
-    typer.echo(message, err=True)
+    _echo_error(message)
     error_log_path = _ACTIVE_DEV_ERROR_LOG.get()
     if error_log_path is None or _DEV_FAILURE_RECORDED.get():
         return
@@ -230,6 +271,7 @@ def _run_dev_command(
 
 
 def _run_command(arguments: list[str], working_directory: Path) -> None:
+    arguments = _colorize_command(arguments)
     error_log_path = _ACTIVE_DEV_ERROR_LOG.get()
     if error_log_path is not None:
         try:
@@ -244,7 +286,7 @@ def _run_command(arguments: list[str], working_directory: Path) -> None:
                 detail=detail,
             )
             _DEV_FAILURE_RECORDED.set(True)
-            typer.echo(detail, err=True)
+            _echo_error(detail)
             raise typer.Exit(code=1) from error
         if return_code:
             _append_dev_error(
@@ -297,7 +339,10 @@ def _ensure_pip(working_directory: Path) -> None:
         )
         raise typer.Exit(code=1)
 
-    typer.echo("pip is missing from this virtual environment; restoring it with ensurepip...")
+    _echo_status(
+        "pip is missing from this virtual environment; restoring it with ensurepip...",
+        color="yellow",
+    )
     _run_command(
         [sys.executable, "-m", "ensurepip", "--upgrade"],
         working_directory,
@@ -354,8 +399,9 @@ def _ensure_ruff(source_root: Path) -> None:
         )
         raise typer.Exit(code=1) from error
 
-    typer.echo(
-        "Ruff is missing; installing the configured lint tool in this virtual environment..."
+    _echo_status(
+        "Ruff is missing; installing the configured lint tool in this virtual environment...",
+        color="yellow",
     )
     _run_command(
         [sys.executable, "-m", "pip", "install", requirement],
@@ -371,7 +417,7 @@ def _ensure_ruff(source_root: Path) -> None:
 
 def _run_safe_lint_fixer(source_root: Path) -> None:
     _ensure_ruff(source_root)
-    typer.echo("Applying Ruff's safe lint fixes (unsafe fixes are not enabled)...")
+    _echo_status("Applying Ruff's safe lint fixes (unsafe fixes are not enabled)...")
     _run_command(
         [
             sys.executable,
@@ -435,7 +481,7 @@ def _build_rust_games(source_root: Path, *, release: bool) -> None:
         raise typer.Exit(code=1)
 
     profile = "release" if release else "dev"
-    typer.echo(f"Compiling {len(manifests)} Rust mini-game(s) for the {profile} profile...")
+    _echo_status(f"Compiling {len(manifests)} Rust mini-game(s) for the {profile} profile...")
     for manifest in manifests:
         arguments = [cargo, "build", "--all-targets", "--manifest-path", str(manifest)]
         if release:
@@ -446,7 +492,10 @@ def _build_rust_games(source_root: Path, *, release: bool) -> None:
         # never clean them so unchanged builds remain cached across mode switches.
         _run_command(arguments, manifest.parent)
 
-    typer.echo(f"Installing Pico Park ({PICO_PARK_PACKAGE_NAME}) with Cargo's {profile} profile...")
+    _echo_status(
+        f"Installing Pico Park ({PICO_PARK_PACKAGE_NAME}) with Cargo's {profile} profile...",
+        color="blue",
+    )
     _run_command(
         [
             cargo,
@@ -471,10 +520,10 @@ def _build_release_wheel() -> None:
         output_directory = source_root / "dist"
         output_directory.mkdir(parents=True, exist_ok=True)
     except (OSError, RuntimeError) as error:
-        typer.echo(f"Build unavailable: {error}", err=True)
+        _echo_error(f"Build unavailable: {error}")
         raise typer.Exit(code=1) from error
 
-    typer.echo(f"Building release wheel from {source_root}...")
+    _echo_status(f"Building release wheel from {source_root}...")
     _ensure_pip(source_root)
     _run_safe_lint_fixer(source_root)
     _build_rust_games(source_root, release=True)
@@ -491,7 +540,7 @@ def _build_release_wheel() -> None:
         ],
         source_root,
     )
-    typer.echo(f"Release wheel written under {output_directory}")
+    _echo_status(f"Release wheel written under {output_directory}", color="green")
 
 
 def _install_development_package() -> None:
@@ -506,21 +555,24 @@ def _install_development_package() -> None:
             return_code=1,
             detail=f"Development install unavailable: {error}",
         )
-        typer.echo(f"Development install unavailable: {error}", err=True)
+        _echo_error(f"Development install unavailable: {error}")
         raise typer.Exit(code=1) from error
 
     error_log_token = _ACTIVE_DEV_ERROR_LOG.set(_dev_error_log_path(source_root))
     failure_recorded_token = _DEV_FAILURE_RECORDED.set(False)
     try:
         _ensure_pip(source_root)
-        typer.echo("Installing the editable development package and developer tools...")
+        _echo_status("Installing the editable development package and developer tools...")
         _run_command(
             [sys.executable, "-m", "pip", "install", "--editable", ".[dev]"],
             source_root,
         )
         _run_safe_lint_fixer(source_root)
         _build_rust_games(source_root, release=False)
-        typer.echo("Development install ready; launch the interface with `mindgames run`.")
+        _echo_status(
+            "Development install ready; launch the interface with `mindgames run`.",
+            color="green",
+        )
     except BaseException as error:
         if not _DEV_FAILURE_RECORDED.get() and not isinstance(
             error,
