@@ -17,7 +17,19 @@ python -m venv .venv
 python -m pip install -e ".[dev]"
 ```
 
-Run the interface with `mindgames-interface run` (or `python -m mindgames_interface`). Run `mindgames-interface doctor` to check Python dependencies and discover LSL EEG streams.
+To make the command available on your user `PATH` in new terminals, install this checkout with `pipx` (using Python 3.13):
+
+```sh
+# If pipx is not installed, run this outside an active virtual environment:
+python -m pip install --user pipx
+python -m pipx ensurepath  # run once; reopen the terminal if PATH changed
+# From a new terminal, in this interface directory:
+python -m pipx install --editable ".[dev]"
+```
+
+The `mindgames` console command (also available as `mindgames-interface`) is installed into the active environment's scripts directory; activate the virtual environment before using it. The `pipx` setup above places it on your user `PATH`. A bare `mindgames` launches the interface; `mindgames run` is explicit, and `mindgames doctor` checks Python dependencies and discovers LSL EEG streams.
+
+`mindgames --build` builds a release wheel into `dist/` from the detected source checkout. `mindgames --dev` installs the checkout editable with developer tools into the command's Python environment; it does not launch the UI. Both modes can locate the checkout from the current directory or `MINDGAMES_SOURCE_ROOT`. After the development install, use `mindgames run` to launch the interface.
 
 ## Try it without a headset
 
