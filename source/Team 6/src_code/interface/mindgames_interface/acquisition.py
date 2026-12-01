@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QFileDialog
 from .actions import TaskActionPipeline, TaskClassifier, TaskDefinition
 from .models import EegSnapshot, StreamMetadata
 from .processing import EegProcessor
+from .recording import RawRecordingWriter
 from .session_store import SessionStore
 from .sources import BrainFlowEegSource, CsvReplaySource, EegSource, LslEegSource
 
@@ -30,6 +31,8 @@ class AcquisitionWorker(QThread):
         self._task_definition: TaskDefinition | None = None
         self._task_classifier: TaskClassifier | None = None
         self._task_action_pipeline = TaskActionPipeline()
+        self._raw_recording_path: Path | None = None
+        self._raw_recording_consent = False
 
     def configure_task(
         self,
@@ -42,21 +45,50 @@ class AcquisitionWorker(QThread):
             self._task_definition = task
             self._task_classifier = classifier
 
+    def configure_raw_recording(
+        self,
+        path: str | Path | None,
+        *,
+        consent_confirmed: bool,
+    ) -> None:
+        if self.isRunning():
+            raise RuntimeError("raw recording must be configured before acquisition starts")
+        if not isinstance(consent_confirmed, bool):
+            raise ValueError("consent_confirmed must be an explicit boolean")
+        if consent_confirmed and (path is None or not str(path).strip()):
+            raise ValueError("an explicit raw recording destination is required")
+        if not consent_confirmed and path is not None:
+            raise ValueError("a recording destination requires explicit consent")
+        self._raw_recording_path = Path(path) if path is not None else None
+        self._raw_recording_consent = consent_confirmed
+
     def request_stop(self) -> None:
         self._stop_requested.set()
 
     def run(self) -> None:
         source: EegSource | None = None
+        raw_writer: RawRecordingWriter | None = None
         try:
             source = self._source_factory()
             metadata = source.connect()
+            if self._raw_recording_consent:
+                if self._raw_recording_path is None:
+                    raise ValueError("raw recording consent requires a destination")
+                raw_writer = RawRecordingWriter(
+                    self._raw_recording_path,
+                    metadata.channel_count,
+                    consent_confirmed=True,
+                )
             self.metadataReady.emit(metadata)
             processor = EegProcessor(
                 metadata.name,
                 metadata.sample_rate,
                 metadata.channel_count,
             )
-            self.statusReady.emit(f"Connected · {metadata.name}")
+            status = f"Connected · {metadata.name}"
+            if raw_writer is not None:
+                status += " · recording raw EEG"
+            self.statusReady.emit(status)
             while not self._stop_requested.is_set():
                 samples, timestamps = source.read_chunk()
                 if samples.shape[0] == 0:
@@ -64,6 +96,8 @@ class AcquisitionWorker(QThread):
                         self.statusReady.emit("Replay finished")
                         break
                     continue
+                if raw_writer is not None:
+                    raw_writer.write_chunk(samples, timestamps)
                 with self._task_lock:
                     task = self._task_definition
                     classifier = self._task_classifier
@@ -90,6 +124,11 @@ class AcquisitionWorker(QThread):
         except Exception as error:
             self.statusReady.emit(f"EEG source error: {error}")
         finally:
+            if raw_writer is not None:
+                try:
+                    raw_writer.close()
+                except Exception as error:
+                    self.statusReady.emit(f"Raw recording closed with an error: {error}")
             if source is not None:
                 try:
                     source.close()
@@ -123,6 +162,8 @@ class EegController(QObject):
         self._session_id: str | None = None
         self._task_definition: TaskDefinition | None = None
         self._task_classifier: TaskClassifier | None = None
+        self._raw_recording_path: Path | None = None
+        self._raw_recording_consent = False
 
     def configure_task(
         self,
@@ -140,6 +181,22 @@ class EegController(QObject):
     @Property(str, notify=statusChanged)
     def status(self) -> str:
         return self._status
+
+    @Property(str, notify=snapshotChanged)
+    def rawRecordingPathText(self) -> str:
+        return (
+            str(self._raw_recording_path)
+            if self._raw_recording_path
+            else "No destination selected"
+        )
+
+    @Property(bool, notify=snapshotChanged)
+    def rawRecordingConsent(self) -> bool:
+        return self._raw_recording_consent
+
+    @Property(bool, notify=snapshotChanged)
+    def acquisitionRunning(self) -> bool:
+        return self._worker is not None and self._worker.isRunning()
 
     @Property(str, notify=snapshotChanged)
     def sourceName(self) -> str:
@@ -205,6 +262,41 @@ class EegController(QObject):
         )
 
     @Slot()
+    def chooseRawRecordingPath(self) -> None:
+        if self.acquisitionRunning:
+            self._set_status("Stop acquisition before choosing a raw recording destination")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            None,
+            "Choose a new raw EEG recording file",
+            str(Path.home()),
+            "CSV files (*.csv)",
+        )
+        if not path:
+            return
+        destination = Path(path)
+        if not destination.suffix:
+            destination = destination.with_suffix(".csv")
+        if destination.suffix.casefold() != ".csv":
+            self._set_status("Raw EEG recording destinations must use .csv")
+            return
+        if destination.exists():
+            self._set_status("Raw EEG recording never overwrites files; choose a new destination")
+            return
+        self._raw_recording_path = destination
+        self.snapshotChanged.emit()
+        self._set_status("Destination selected; raw recording stays off until consent is confirmed")
+
+    @Slot(bool)
+    def setRawRecordingConsent(self, confirmed: bool) -> None:
+        if self.acquisitionRunning:
+            self._set_status("Raw recording consent is fixed for each active session")
+            self.snapshotChanged.emit()
+            return
+        self._raw_recording_consent = confirmed
+        self.snapshotChanged.emit()
+
+    @Slot()
     def openReplay(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             None,
@@ -233,6 +325,7 @@ class EegController(QObject):
         if self._worker is worker:
             self._finish_session()
             self._worker = None
+            self.snapshotChanged.emit()
         self._set_status("Stopped")
 
     @Slot()
@@ -246,9 +339,27 @@ class EegController(QObject):
         if self._worker is worker and not worker.isRunning():
             self._finish_session()
             self._worker = None
+            self.snapshotChanged.emit()
 
     def _start_source(self, source_factory: Callable[[], EegSource]) -> None:
+        recording_path = self._raw_recording_path
+        recording_consent = self._raw_recording_consent
         current_worker = self._worker
+        if recording_consent:
+            if recording_path is None:
+                self._set_status("Choose a new CSV destination before enabling raw recording")
+                return
+            if current_worker is not None and current_worker.isRunning():
+                self._set_status(
+                    "Stop the current session before starting a new consented recording"
+                )
+                return
+            if recording_path.exists():
+                self._set_status("Raw recording never overwrites files; choose a new destination")
+                return
+            if not recording_path.parent.is_dir():
+                self._set_status("The selected recording folder no longer exists")
+                return
         if current_worker is not None:
             if current_worker.isRunning():
                 current_worker.request_stop()
@@ -257,6 +368,8 @@ class EegController(QObject):
                     return
             self._finish_session()
             self._worker = None
+        self._raw_recording_path = recording_path
+        self._raw_recording_consent = recording_consent
         self._sample_count = 0
         self._sample_rate = None
         self._channel_count = 0
@@ -266,6 +379,10 @@ class EegController(QObject):
         self._quality_status = "Not connected"
         worker = AcquisitionWorker(source_factory)
         worker.configure_task(self._task_definition, self._task_classifier)
+        worker.configure_raw_recording(
+            recording_path if recording_consent else None,
+            consent_confirmed=recording_consent,
+        )
         self._worker = worker
         worker.metadataReady.connect(self._on_metadata)
         worker.snapshotReady.connect(self._on_snapshot)
@@ -323,6 +440,7 @@ class EegController(QObject):
         if self.sender() is self._worker:
             self._finish_session()
             self._worker = None
+            self.snapshotChanged.emit()
 
     def _finish_session(self) -> None:
         if self._store is not None and self._session_id is not None:
@@ -331,3 +449,6 @@ class EegController(QObject):
             except Exception as error:
                 self._set_status(f"Could not close session metadata: {error}")
             self._session_id = None
+        self._raw_recording_path = None
+        self._raw_recording_consent = False
+        self.snapshotChanged.emit()

@@ -16,6 +16,14 @@ ApplicationWindow {
     property color mutedColor: "#a7b2c1"
     property color accentColor: "#45d6b2"
 
+    Connections {
+        target: eeg
+        function onSnapshotChanged() {
+            if (rawRecordingConsent.checked !== eeg.rawRecordingConsent)
+                rawRecordingConsent.checked = eeg.rawRecordingConsent
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 28
@@ -79,6 +87,35 @@ ApplicationWindow {
                         text: "Stop EEG"
                         onClicked: eeg.stop()
                     }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Button {
+                        text: "Choose raw EEG CSV"
+                        enabled: !eeg.acquisitionRunning
+                        onClicked: eeg.chooseRawRecordingPath()
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: eeg.rawRecordingPathText
+                        color: mutedColor
+                        elide: Text.ElideMiddle
+                    }
+                    CheckBox {
+                        id: rawRecordingConsent
+                        text: "I confirm every participant consented"
+                        checked: eeg.rawRecordingConsent
+                        enabled: !eeg.acquisitionRunning
+                        onToggled: eeg.setRawRecordingConsent(checked)
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: "Raw samples are never saved by default. Consent enables a new local plaintext CSV; it is flushed per chunk and never overwrites an existing file."
+                    color: mutedColor
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
                 }
                 RowLayout {
                     Layout.fillWidth: true
