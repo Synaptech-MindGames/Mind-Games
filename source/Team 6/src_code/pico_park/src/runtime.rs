@@ -1,5 +1,8 @@
 use crate::bridge::{BciControlState, InterfaceBridge, update_interface};
-use crate::gameplay::{all_players_reached_goal, can_pick_up_key, horizontal_direction};
+use crate::gameplay::{
+    JumpAssistState, advance_platformer_motor, all_players_reached_goal, can_pick_up_key,
+    horizontal_direction,
+};
 use avian2d::prelude::*;
 use bevy::input::InputPlugin;
 use bevy::picking::hover::Hovered;
@@ -11,8 +14,6 @@ use leafwing_input_manager::prelude::*;
 use std::time::{Duration, Instant};
 
 const PLAYER_SIZE: Vec2 = Vec2::new(34.0, 46.0);
-const PLAYER_SPEED: f32 = 240.0;
-const JUMP_SPEED: f32 = 455.0;
 const PLAYER_SPAWNS: [Vec2; 4] = [
     Vec2::new(-420.0, -165.0),
     Vec2::new(-365.0, -165.0),
@@ -76,10 +77,18 @@ enum PlayerControl {
 #[derive(Component, Default)]
 struct Grounded(bool);
 
-#[derive(Component)]
-struct Platform {
-    size: Vec2,
+#[derive(Component, Default)]
+struct PlayerMotorState(JumpAssistState);
+
+#[derive(Component, Default)]
+struct PlayerInputState {
+    direction: i8,
+    jump_pressed: bool,
+    jump_held: bool,
 }
+
+#[derive(Component)]
+struct Platform;
 
 #[derive(Component)]
 struct KeyItem;
@@ -127,6 +136,7 @@ impl Plugin for PicoParkPlugin {
             .add_plugins(InputManagerPlugin::<GameAction>::default())
             .add_observer(on_mode_button_activate)
             .add_systems(Startup, setup_game)
+            .add_systems(FixedUpdate, apply_player_motor)
             .add_systems(
                 Update,
                 (
@@ -190,11 +200,13 @@ fn setup_game(mut commands: Commands, config: Res<GameConfig>, mut progress: Res
                 control,
             },
             Grounded::default(),
+            PlayerMotorState::default(),
+            PlayerInputState::default(),
             RigidBody::Dynamic,
             Collider::rectangle(PLAYER_SIZE.x, PLAYER_SIZE.y),
             LinearVelocity::default(),
             LockedAxes::ROTATION_LOCKED,
-            Friction::new(0.8),
+            Friction::new(0.0),
             Restitution::new(0.0),
             Transform::from_xyz(spawn.x, spawn.y, 2.0),
             input_map(slot),
@@ -438,7 +450,7 @@ fn player_control_for(mode: InputMode, slot: u8) -> PlayerControl {
 
 fn spawn_platform(commands: &mut Commands, center: Vec2, size: Vec2, headless: bool) {
     let mut platform = commands.spawn((
-        Platform { size },
+        Platform,
         RigidBody::Static,
         Collider::rectangle(size.x, size.y),
         Transform::from_xyz(center.x, center.y, 0.0),
@@ -470,68 +482,105 @@ fn input_map(slot: u8) -> InputMap<GameAction> {
         .with(GameAction::Jump, jump)
 }
 
-fn refresh_grounded(
-    mut players: Query<(&Player, &Transform, &LinearVelocity, &mut Grounded)>,
-    platforms: Query<(&Transform, &Platform)>,
-) {
-    for (_, transform, velocity, mut grounded) in &mut players {
-        let feet_y = transform.translation.y - PLAYER_SIZE.y * 0.5;
-        grounded.0 = velocity.y <= 1.0
-            && platforms.iter().any(|(platform_transform, platform)| {
-                let overlaps_x = (transform.translation.x - platform_transform.translation.x).abs()
-                    <= (PLAYER_SIZE.x + platform.size.x) * 0.5;
-                let platform_top = platform_transform.translation.y + platform.size.y * 0.5;
-                overlaps_x && (feet_y - platform_top).abs() <= 7.0
-            });
+fn refresh_grounded(mut players: Query<(Entity, &mut Grounded)>, collisions: Collisions) {
+    for (entity, mut grounded) in &mut players {
+        grounded.0 = collisions
+            .collisions_with(entity)
+            .filter(|pair| pair.generates_constraints())
+            .flat_map(|pair| {
+                pair.manifolds.iter().map(|manifold| {
+                    if pair.collider1 == entity {
+                        -manifold.normal
+                    } else {
+                        manifold.normal
+                    }
+                })
+            })
+            .any(|normal| normal.dot(Vec2::Y) >= 0.55);
     }
 }
 
 fn apply_player_input(
     progress: Res<GameProgress>,
     mut bci: ResMut<BciControlState>,
-    mut players: Query<(
-        &Player,
-        &ActionState<GameAction>,
-        &Grounded,
-        &mut LinearVelocity,
-    )>,
+    mut players: Query<(&Player, &ActionState<GameAction>, &mut PlayerInputState)>,
 ) {
-    let now = Instant::now();
-    let bci_controls = bci.controls(now);
-    if !progress.started || progress.won {
-        for (_, _, _, mut velocity) in &mut players {
-            velocity.x = 0.0;
+    let bci_controls = bci.controls(Instant::now());
+    for (player, actions, mut input) in &mut players {
+        if !progress.started || progress.won {
+            input.direction = 0;
+            input.jump_pressed = false;
+            input.jump_held = false;
+            continue;
         }
-        return;
-    }
 
-    for (player, actions, grounded, mut velocity) in &mut players {
-        let (direction, jump) = match player.control {
+        let (direction, jump_pressed, jump_held) = match player.control {
             PlayerControl::Keyboard => (
                 horizontal_direction(
                     actions.pressed(&GameAction::MoveLeft),
                     actions.pressed(&GameAction::MoveRight),
                 ),
                 actions.just_pressed(&GameAction::Jump),
+                actions.pressed(&GameAction::Jump),
             ),
-            PlayerControl::Bci => (bci_controls.0, bci_controls.1),
+            PlayerControl::Bci => {
+                let jump_held = bci_controls.1;
+                (bci_controls.0, jump_held && !input.jump_held, jump_held)
+            }
         };
-        velocity.x = f32::from(direction) * PLAYER_SPEED;
-        if jump && grounded.0 {
-            velocity.y = JUMP_SPEED;
+        input.direction = direction;
+        input.jump_pressed = jump_pressed;
+        input.jump_held = jump_held;
+    }
+}
+
+fn apply_player_motor(
+    time: Res<Time<Fixed>>,
+    progress: Res<GameProgress>,
+    mut players: Query<(
+        &mut LinearVelocity,
+        &mut Grounded,
+        &mut PlayerMotorState,
+        &mut PlayerInputState,
+    )>,
+) {
+    let active = progress.started && !progress.won;
+    for (mut velocity, mut grounded, mut motor, mut input) in &mut players {
+        let jumped = advance_platformer_motor(
+            &mut velocity.0,
+            &mut motor.0,
+            grounded.0,
+            if active { input.direction } else { 0 },
+            active && input.jump_pressed,
+            active && input.jump_held,
+            time.delta_secs(),
+        );
+        if jumped {
+            grounded.0 = false;
         }
+        input.jump_pressed = false;
     }
 }
 
 fn respawn_fallen_players(
-    mut players: Query<(&Player, &mut Transform, &mut LinearVelocity, &mut Grounded)>,
+    mut players: Query<(
+        &Player,
+        &mut Transform,
+        &mut LinearVelocity,
+        &mut Grounded,
+        &mut PlayerMotorState,
+        &mut PlayerInputState,
+    )>,
 ) {
-    for (player, mut transform, mut velocity, mut grounded) in &mut players {
+    for (player, mut transform, mut velocity, mut grounded, mut motor, mut input) in &mut players {
         if transform.translation.y < -430.0 {
             transform.translation.x = player.spawn.x;
             transform.translation.y = player.spawn.y;
             velocity.0 = Vec2::ZERO;
             grounded.0 = false;
+            motor.0 = JumpAssistState::default();
+            input.direction = 0;
+            input.jump_pressed = false;
         }
     }
 }
@@ -539,7 +588,14 @@ fn respawn_fallen_players(
 fn restart_game(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut progress: ResMut<GameProgress>,
-    mut players: Query<(&Player, &mut Transform, &mut LinearVelocity, &mut Grounded)>,
+    mut players: Query<(
+        &Player,
+        &mut Transform,
+        &mut LinearVelocity,
+        &mut Grounded,
+        &mut PlayerMotorState,
+        &mut PlayerInputState,
+    )>,
     mut key_visibility: Query<&mut Visibility, With<KeyItem>>,
     mut door_sprites: Query<&mut Sprite, With<GoalDoor>>,
 ) {
@@ -548,11 +604,14 @@ fn restart_game(
     }
     progress.key_collected = false;
     progress.won = false;
-    for (player, mut transform, mut velocity, mut grounded) in &mut players {
+    for (player, mut transform, mut velocity, mut grounded, mut motor, mut input) in &mut players {
         transform.translation.x = player.spawn.x;
         transform.translation.y = player.spawn.y;
         velocity.0 = Vec2::ZERO;
         grounded.0 = false;
+        motor.0 = JumpAssistState::default();
+        input.direction = 0;
+        input.jump_pressed = false;
     }
     for mut visibility in &mut key_visibility {
         *visibility = Visibility::Inherited;
