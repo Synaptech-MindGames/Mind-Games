@@ -1,7 +1,7 @@
 use crate::bridge::{BciControlState, InterfaceBridge, update_interface};
 use crate::gameplay::{
-    JumpAssistState, advance_platformer_motor, all_players_reached_goal, can_pick_up_key,
-    horizontal_direction,
+    JumpAssistState, NORMAL_GRAVITY, PlatformerInput, advance_platformer_motor_with_gravity,
+    all_players_reached_goal, can_pick_up_key, horizontal_direction,
 };
 use crate::levels::{HazardDefinition, LEVELS, LevelDefinition, player_spawn, rectangles_overlap};
 use crate::visuals::{GameSprites, build_game_sprites};
@@ -130,6 +130,7 @@ struct GameProgress {
     key_collected: bool,
     won: bool,
     level_index: usize,
+    gravity_epoch: u64,
 }
 
 pub struct PicoParkPlugin {
@@ -173,6 +174,7 @@ impl Plugin for PicoParkPlugin {
                     collect_key,
                     check_goal,
                     advance_level,
+                    apply_blink_gravity,
                     update_pause_menu,
                     update_hud,
                 )
@@ -191,6 +193,7 @@ fn setup_game(
 ) {
     progress.started = config.headless;
     progress.level_index = 0;
+    progress.gravity_epoch = 0;
     if progress.started {
         virtual_time.unpause();
     } else {
@@ -332,6 +335,18 @@ fn spawn_level(
             },
             Transform::from_xyz(level.goal.x, level.goal.y + 3.0, 3.0),
         ));
+        if level.blink_gravity {
+            commands.spawn((
+                LevelObject,
+                Text2d::new("BLINK / JUMP TO FLIP GRAVITY"),
+                TextFont {
+                    font_size: FontSize::Px(22.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.36, 0.91, 0.74)),
+                Transform::from_xyz(0.0, 282.0, 3.0),
+            ));
+        }
     }
 }
 
@@ -757,7 +772,15 @@ fn input_map(slot: u8) -> InputMap<GameAction> {
         .with(GameAction::Jump, jump)
 }
 
-fn refresh_grounded(mut players: Query<(Entity, &mut Grounded)>, collisions: Collisions) {
+fn refresh_grounded(
+    mut players: Query<(Entity, &mut Grounded)>,
+    collisions: Collisions,
+    gravity: Option<Res<Gravity>>,
+) {
+    let gravity = gravity
+        .as_deref()
+        .map_or(NORMAL_GRAVITY, |gravity| gravity.0);
+    let support_normal = support_normal_for_gravity(gravity);
     for (entity, mut grounded) in &mut players {
         grounded.0 = collisions
             .collisions_with(entity)
@@ -771,7 +794,15 @@ fn refresh_grounded(mut players: Query<(Entity, &mut Grounded)>, collisions: Col
                     }
                 })
             })
-            .any(|normal| normal.dot(Vec2::Y) >= 0.55);
+            .any(|normal| normal.dot(support_normal) >= 0.55);
+    }
+}
+
+fn support_normal_for_gravity(gravity: Vec2) -> Vec2 {
+    if gravity.is_finite() && gravity.length_squared() > f32::EPSILON {
+        -gravity.normalize()
+    } else {
+        Vec2::Y
     }
 }
 
@@ -791,6 +822,7 @@ fn apply_player_input(
         }
     }
     let bci_controls = bci.controls(Instant::now());
+    let blink_gravity_level = LEVELS[progress.level_index.min(LEVELS.len() - 1)].blink_gravity;
     for (player, actions, mut input) in &mut players {
         if !progress.started || progress.paused || progress.won {
             input.direction = 0;
@@ -808,6 +840,7 @@ fn apply_player_input(
                 actions.just_pressed(&GameAction::Jump),
                 actions.pressed(&GameAction::Jump),
             ),
+            PlayerControl::Bci if blink_gravity_level => (bci_controls.0, false, false),
             PlayerControl::Bci => {
                 let jump_held = bci_controls.1;
                 (bci_controls.0, jump_held && !input.jump_held, jump_held)
@@ -845,6 +878,7 @@ fn update_player_visuals(
 fn apply_player_motor(
     time: Res<Time<Fixed>>,
     progress: Res<GameProgress>,
+    gravity: Option<Res<Gravity>>,
     mut players: Query<(
         &mut LinearVelocity,
         &mut Grounded,
@@ -853,14 +887,20 @@ fn apply_player_motor(
     )>,
 ) {
     let active = progress.started && !progress.paused && !progress.won;
+    let gravity = gravity
+        .as_deref()
+        .map_or(NORMAL_GRAVITY, |gravity| gravity.0);
     for (mut velocity, mut grounded, mut motor, mut input) in &mut players {
-        let jumped = advance_platformer_motor(
+        let jumped = advance_platformer_motor_with_gravity(
             &mut velocity.0,
             &mut motor.0,
-            grounded.0,
-            if active { input.direction } else { 0 },
-            active && input.jump_pressed,
-            active && input.jump_held,
+            PlatformerInput {
+                grounded: grounded.0,
+                direction: if active { input.direction } else { 0 },
+                jump_pressed: active && input.jump_pressed,
+                jump_held: active && input.jump_held,
+                gravity,
+            },
             time.delta_secs(),
         );
         if jumped {
@@ -894,7 +934,7 @@ fn respawn_fallen_players(
                 hazard.size,
             )
         });
-        if transform.translation.y < -430.0 || hazard_collision {
+        if transform.translation.y.abs() > 430.0 || hazard_collision {
             transform.translation.x = player.spawn.x;
             transform.translation.y = player.spawn.y;
             velocity.0 = Vec2::ZERO;
@@ -930,6 +970,7 @@ fn restart_game(
     if !progress.started || !keyboard.just_pressed(KeyCode::KeyR) {
         return;
     }
+    progress.gravity_epoch = progress.gravity_epoch.wrapping_add(1);
     progress.paused = false;
     virtual_time.unpause();
     bci.neutral();
@@ -1055,15 +1096,59 @@ fn advance_level(
         input.jump_held = false;
     }
     progress.level_index = next_index;
+    progress.gravity_epoch = progress.gravity_epoch.wrapping_add(1);
     progress.key_collected = false;
     progress.won = false;
     spawn_level(&mut commands, level, config.headless, &sprites);
+}
+
+fn apply_blink_gravity(
+    config: Res<GameConfig>,
+    bridge: Res<InterfaceBridge>,
+    bci: Res<BciControlState>,
+    progress: Res<GameProgress>,
+    gravity: Option<ResMut<Gravity>>,
+    mut last_pulse_count: Local<u64>,
+    mut last_gravity_epoch: Local<u64>,
+) {
+    let Some(mut gravity) = gravity else {
+        return;
+    };
+    let pulse_count = bci.blink_pulse_count();
+    if *last_gravity_epoch != progress.gravity_epoch {
+        gravity.0 = NORMAL_GRAVITY;
+        *last_gravity_epoch = progress.gravity_epoch;
+        *last_pulse_count = pulse_count;
+        return;
+    }
+
+    let level = &LEVELS[progress.level_index.min(LEVELS.len() - 1)];
+    if !progress.started
+        || !level.blink_gravity
+        || config.input_mode != InputMode::Bci
+        || !bridge.is_connected()
+    {
+        gravity.0 = NORMAL_GRAVITY;
+        *last_pulse_count = pulse_count;
+        return;
+    }
+    if progress.paused || progress.won {
+        *last_pulse_count = pulse_count;
+        return;
+    }
+
+    let new_pulses = pulse_count.saturating_sub(*last_pulse_count);
+    if new_pulses % 2 == 1 {
+        gravity.0 = -gravity.0;
+    }
+    *last_pulse_count = pulse_count;
 }
 
 fn update_hud(
     config: Res<GameConfig>,
     bridge: Res<InterfaceBridge>,
     progress: Res<GameProgress>,
+    gravity: Option<Res<Gravity>>,
     mut panels: Query<&mut Node, With<HudPanel>>,
     mut hud: Query<&mut Text, With<HudText>>,
     mut previous_text: Local<String>,
@@ -1093,6 +1178,23 @@ fn update_hud(
     } else {
         "Find the key, then bring every player to the exit."
     };
+    let gravity_info = if level.blink_gravity {
+        if config.input_mode == InputMode::Bci && bridge.is_connected() {
+            let direction = gravity
+                .as_deref()
+                .map_or(NORMAL_GRAVITY, |gravity| gravity.0)
+                .y;
+            if direction > 0.0 {
+                "GRAVITY UP · Each accepted BCI blink/jump pulse flips it."
+            } else {
+                "GRAVITY DOWN · Each accepted BCI blink/jump pulse flips it."
+            }
+        } else {
+            "GRAVITY LOCKED · Select BCI mode and connect the interface."
+        }
+    } else {
+        ""
+    };
     let (mode, input_status) = if config.input_mode == InputMode::Bci {
         ("BCI task actions", bridge.status())
     } else {
@@ -1102,11 +1204,12 @@ fn update_hud(
         )
     };
     let text = format!(
-        "LEVEL {}/{} · {}\n{}\n{} players · {mode}\n{}\n{}\nP1 A/D + Space · P2 ←/→ + Right Shift\nP3 J/L + I · P4 numpad 4/6 + 8\nEsc pause · R restart · N next level",
+        "LEVEL {}/{} · {}\n{}\n{}\n{} players · {mode}\n{}\n{}\nP1 A/D + Space · P2 ←/→ + Right Shift\nP3 J/L + I · P4 numpad 4/6 + 8\nEsc pause · R restart · N next level",
         progress.level_index + 1,
         LEVELS.len(),
         level.name,
         level.hint,
+        gravity_info,
         config.player_count,
         objective,
         input_status
@@ -1129,7 +1232,7 @@ pub fn run_headless_smoke_test() -> Result<(), String> {
         TransformPlugin,
         PhysicsPlugins::default().with_length_unit(50.0),
     ))
-    .insert_resource(Gravity(Vec2::NEG_Y * 900.0))
+    .insert_resource(Gravity(NORMAL_GRAVITY))
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1.0 / 60.0,
     )))
@@ -1176,7 +1279,7 @@ pub fn run_game(player_count: u8, bridge: InterfaceBridge) {
                 }),
         )
         .add_plugins(PhysicsPlugins::default().with_length_unit(50.0))
-        .insert_resource(Gravity(Vec2::NEG_Y * 900.0))
+        .insert_resource(Gravity(NORMAL_GRAVITY))
         .insert_resource(ClearColor(Color::srgb(0.035, 0.065, 0.12)))
         .add_plugins(PicoParkPlugin::new(config, bridge))
         .run();
@@ -1197,6 +1300,99 @@ mod tests {
             .add_systems(Update, apply_mode_selection);
         app.world_mut().resource_mut::<Time<Virtual>>().pause();
         app
+    }
+
+    fn app_with_blink_gravity(mode: InputMode, connected: bool) -> App {
+        let mut config = GameConfig::new(1);
+        config.input_mode = mode;
+        let mut bridge = InterfaceBridge::start(false);
+        bridge.set_connected(connected);
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(config)
+            .insert_resource(bridge)
+            .insert_resource(GameProgress {
+                started: true,
+                level_index: LEVELS.len() - 1,
+                ..default()
+            })
+            .init_resource::<BciControlState>()
+            .insert_resource(Gravity(NORMAL_GRAVITY))
+            .add_systems(Update, apply_blink_gravity);
+        app
+    }
+
+    #[test]
+    fn support_normal_tracks_the_direction_of_gravity() {
+        assert_eq!(support_normal_for_gravity(NORMAL_GRAVITY), Vec2::Y);
+        assert_eq!(support_normal_for_gravity(-NORMAL_GRAVITY), Vec2::NEG_Y);
+        assert_eq!(support_normal_for_gravity(Vec2::ZERO), Vec2::Y);
+    }
+
+    #[test]
+    fn blink_gravity_is_locked_in_keyboard_mode_or_without_an_interface_connection() {
+        for (mode, connected, level_index) in [
+            (InputMode::Keyboard, true, LEVELS.len() - 1),
+            (InputMode::Bci, false, LEVELS.len() - 1),
+            (InputMode::Bci, true, 0),
+        ] {
+            let mut app = app_with_blink_gravity(mode, connected);
+            app.world_mut().resource_mut::<GameProgress>().level_index = level_index;
+            app.world_mut()
+                .resource_mut::<BciControlState>()
+                .record_blink_pulses(1);
+            app.update();
+            assert_eq!(
+                app.world().resource::<Gravity>().0,
+                NORMAL_GRAVITY,
+                "gravity must stay locked for {mode:?} with connected={connected}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_connected_blink_pulse_flips_gravity_and_pause_disconnect_and_restart_reset_safely() {
+        let mut app = app_with_blink_gravity(InputMode::Bci, true);
+        app.update();
+        for expected in [-NORMAL_GRAVITY, NORMAL_GRAVITY] {
+            app.world_mut()
+                .resource_mut::<BciControlState>()
+                .record_blink_pulses(1);
+            app.update();
+            assert_eq!(app.world().resource::<Gravity>().0, expected);
+        }
+
+        app.world_mut().resource_mut::<GameProgress>().paused = true;
+        app.world_mut()
+            .resource_mut::<BciControlState>()
+            .record_blink_pulses(1);
+        app.update();
+        app.world_mut().resource_mut::<GameProgress>().paused = false;
+        app.update();
+        assert_eq!(app.world().resource::<Gravity>().0, NORMAL_GRAVITY);
+
+        app.world_mut()
+            .resource_mut::<BciControlState>()
+            .record_blink_pulses(1);
+        app.update();
+        assert_eq!(app.world().resource::<Gravity>().0, -NORMAL_GRAVITY);
+        app.world_mut()
+            .resource_mut::<InterfaceBridge>()
+            .set_connected(false);
+        app.update();
+        assert_eq!(app.world().resource::<Gravity>().0, NORMAL_GRAVITY);
+
+        app.world_mut()
+            .resource_mut::<InterfaceBridge>()
+            .set_connected(true);
+        app.world_mut()
+            .resource_mut::<BciControlState>()
+            .record_blink_pulses(1);
+        app.update();
+        assert_eq!(app.world().resource::<Gravity>().0, -NORMAL_GRAVITY);
+        app.world_mut().resource_mut::<GameProgress>().gravity_epoch += 1;
+        app.update();
+        assert_eq!(app.world().resource::<Gravity>().0, NORMAL_GRAVITY);
     }
 
     #[test]
@@ -1417,6 +1613,55 @@ mod tests {
     }
 
     #[test]
+    fn respawn_also_catches_players_who_leave_the_world_above() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(GameProgress {
+                started: true,
+                ..default()
+            })
+            .add_systems(Update, respawn_fallen_players);
+        let spawn = Vec2::new(120.0, 80.0);
+        let player = app
+            .world_mut()
+            .spawn((
+                Player {
+                    spawn,
+                    slot: 0,
+                    control: PlayerControl::Keyboard,
+                },
+                Transform::from_xyz(0.0, 500.0, 2.0),
+                LinearVelocity(Vec2::new(10.0, 120.0)),
+                Grounded(false),
+                PlayerMotorState::default(),
+                PlayerInputState {
+                    direction: 1,
+                    jump_pressed: true,
+                    jump_held: true,
+                },
+            ))
+            .id();
+
+        app.update();
+
+        assert_eq!(
+            app.world().get::<Transform>(player).unwrap().translation,
+            Vec3::new(spawn.x, spawn.y, 2.0)
+        );
+        assert_eq!(
+            app.world().get::<LinearVelocity>(player).unwrap().0,
+            Vec2::ZERO
+        );
+        assert_eq!(
+            app.world()
+                .get::<PlayerInputState>(player)
+                .unwrap()
+                .direction,
+            0
+        );
+    }
+
+    #[test]
     fn escape_pauses_and_resumes_and_restart_resets_the_paused_game() {
         let progress = GameProgress {
             started: true,
@@ -1424,6 +1669,7 @@ mod tests {
             key_collected: true,
             won: true,
             level_index: 1,
+            gravity_epoch: 0,
         };
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -1520,6 +1766,7 @@ mod tests {
         assert!(!app.world().resource::<GameProgress>().paused);
         assert!(!app.world().resource::<GameProgress>().key_collected);
         assert!(!app.world().resource::<GameProgress>().won);
+        assert_eq!(app.world().resource::<GameProgress>().gravity_epoch, 1);
         assert!(!app.world().resource::<Time<Virtual>>().is_paused());
         assert_eq!(
             app.world().resource::<InterfaceBridge>().status(),
@@ -1592,6 +1839,7 @@ mod tests {
 
         let progress = app.world().resource::<GameProgress>();
         assert_eq!(progress.level_index, 1);
+        assert_eq!(progress.gravity_epoch, 1);
         assert!(!progress.key_collected);
         assert!(!progress.won);
         let player_data = app.world().get::<Player>(player).unwrap();
@@ -1629,6 +1877,7 @@ mod tests {
         }
         app.update();
         assert_eq!(app.world().resource::<GameProgress>().level_index, 2);
+        assert_eq!(app.world().resource::<GameProgress>().gravity_epoch, 2);
         let world = app.world_mut();
         let mut hazards = world.query_filtered::<Entity, With<Hazard>>();
         assert_eq!(hazards.iter(world).count(), 1);

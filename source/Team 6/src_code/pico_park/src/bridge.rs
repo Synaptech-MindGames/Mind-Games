@@ -53,7 +53,21 @@ pub fn task_action_from_message(message: &Value) -> Option<Option<BridgeAction>>
 enum BridgeEvent {
     Connected,
     Disconnected,
-    TaskAction(Option<BridgeAction>, Instant),
+}
+
+#[derive(Default)]
+struct BridgeQueue {
+    events: VecDeque<BridgeEvent>,
+    latest_action: Option<(Option<BridgeAction>, Instant)>,
+    blink_pulses: VecDeque<(Instant, u64)>,
+    connected: bool,
+}
+
+#[derive(Default)]
+struct BridgeBatch {
+    events: Vec<BridgeEvent>,
+    latest_action: Option<(Option<BridgeAction>, Instant)>,
+    blink_pulses: u64,
 }
 
 #[derive(Resource, Default)]
@@ -62,6 +76,7 @@ pub struct BciControlState {
     action_deadline: Option<Instant>,
     jump_deadline: Option<Instant>,
     previous_action: Option<BridgeAction>,
+    blink_pulse_count: u64,
 }
 
 impl BciControlState {
@@ -91,6 +106,14 @@ impl BciControlState {
         self.previous_action = Some(action);
     }
 
+    pub(crate) fn record_blink_pulses(&mut self, pulses: u64) {
+        self.blink_pulse_count = self.blink_pulse_count.saturating_add(pulses);
+    }
+
+    pub(crate) fn blink_pulse_count(&self) -> u64 {
+        self.blink_pulse_count
+    }
+
     pub(crate) fn neutral(&mut self) {
         self.direction = 0;
         self.action_deadline = None;
@@ -112,15 +135,17 @@ impl BciControlState {
 
 #[derive(Resource, Clone)]
 pub struct InterfaceBridge {
-    queue: Arc<Mutex<VecDeque<BridgeEvent>>>,
+    queue: Arc<Mutex<BridgeQueue>>,
     status: String,
+    connected: bool,
 }
 
 impl InterfaceBridge {
     pub fn start(enabled: bool) -> Self {
-        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let queue = Arc::new(Mutex::new(BridgeQueue::default()));
         let mut bridge = Self {
             queue: Arc::clone(&queue),
+            connected: false,
             status: if enabled {
                 "Waiting for the authenticated EEG interface; BCI controls are neutral.".into()
             } else {
@@ -161,6 +186,14 @@ impl InterfaceBridge {
         &self.status
     }
 
+    pub(crate) fn is_connected(&self) -> bool {
+        self.connected
+    }
+
+    pub(crate) fn set_connected(&mut self, connected: bool) {
+        self.connected = connected;
+    }
+
     pub(crate) fn game_paused(&mut self) {
         self.status = "Game paused; BCI controls are neutral.".into();
     }
@@ -173,32 +206,81 @@ impl InterfaceBridge {
         self.status = "Game restarted; waiting for a fresh task action (neutral).".into();
     }
 
-    fn drain_events(&mut self) -> Vec<BridgeEvent> {
+    fn drain_events(&mut self) -> BridgeBatch {
         let Ok(mut queue) = self.queue.lock() else {
-            return Vec::new();
+            return BridgeBatch::default();
         };
-        queue.drain(..).collect()
+        let now = Instant::now();
+        while queue.blink_pulses.front().is_some_and(|(received_at, _)| {
+            now.saturating_duration_since(*received_at) >= ACTION_TIMEOUT
+        }) {
+            queue.blink_pulses.pop_front();
+        }
+        let blink_pulses = queue
+            .blink_pulses
+            .drain(..)
+            .fold(0_u64, |count, (_, pulses)| count.saturating_add(pulses));
+        BridgeBatch {
+            events: queue.events.drain(..).collect(),
+            latest_action: queue.latest_action.take(),
+            blink_pulses,
+        }
     }
 }
 
-fn push_event(queue: &Arc<Mutex<VecDeque<BridgeEvent>>>, event: BridgeEvent) {
-    if let Ok(mut events) = queue.lock() {
-        if matches!(event, BridgeEvent::TaskAction(_, _)) {
-            events.retain(|pending| !matches!(pending, BridgeEvent::TaskAction(_, _)));
+fn push_event(queue: &Arc<Mutex<BridgeQueue>>, event: BridgeEvent) {
+    if let Ok(mut queue) = queue.lock() {
+        match event {
+            BridgeEvent::Connected => {
+                queue.connected = true;
+                queue.latest_action = None;
+                queue.blink_pulses.clear();
+                queue.events.push_back(BridgeEvent::Connected);
+            }
+            BridgeEvent::Disconnected => {
+                queue.connected = false;
+                queue.latest_action = None;
+                queue.blink_pulses.clear();
+                queue.events.push_back(BridgeEvent::Disconnected);
+            }
         }
-        if events.len() >= 64 {
-            events.pop_front();
+        while queue.events.len() > 64 {
+            queue.events.pop_front();
         }
-        events.push_back(event);
     }
 }
 
-fn interface_reader(
-    host: String,
-    port: u16,
-    token: String,
-    queue: Arc<Mutex<VecDeque<BridgeEvent>>>,
+fn push_task_action(
+    queue: &Arc<Mutex<BridgeQueue>>,
+    action: Option<BridgeAction>,
+    received_at: Instant,
 ) {
+    if let Ok(mut queue) = queue.lock() {
+        if !queue.connected {
+            return;
+        }
+        if action == Some(BridgeAction::Jump) {
+            // The interface maps blink-to-jump into this action. Keep each fresh pulse.
+            while queue
+                .blink_pulses
+                .front()
+                .is_some_and(|(at, _)| received_at.saturating_duration_since(*at) >= ACTION_TIMEOUT)
+            {
+                queue.blink_pulses.pop_front();
+            }
+            if let Some((bucket_start, pulses)) = queue.blink_pulses.back_mut()
+                && received_at.saturating_duration_since(*bucket_start) < Duration::from_millis(1)
+            {
+                *pulses = pulses.saturating_add(1);
+            } else {
+                queue.blink_pulses.push_back((received_at, 1));
+            }
+        }
+        queue.latest_action = Some((action, received_at));
+    }
+}
+
+fn interface_reader(host: String, port: u16, token: String, queue: Arc<Mutex<BridgeQueue>>) {
     let address = match format!("{host}:{port}").parse::<SocketAddr>() {
         Ok(address) => address,
         Err(_) => {
@@ -231,7 +313,7 @@ fn interface_reader(
                 Ok(messages) => {
                     for message in messages {
                         if let Some(action) = task_action_from_message(&message) {
-                            push_event(&queue, BridgeEvent::TaskAction(action, Instant::now()));
+                            push_task_action(&queue, action, Instant::now());
                         }
                     }
                 }
@@ -297,31 +379,36 @@ pub fn update_interface(
     mut bridge: bevy::prelude::ResMut<InterfaceBridge>,
     mut controls: bevy::prelude::ResMut<BciControlState>,
 ) {
-    for event in bridge.drain_events() {
+    let batch = bridge.drain_events();
+    for event in batch.events {
         match event {
             BridgeEvent::Connected => {
+                bridge.set_connected(true);
                 bridge.status =
                     "Interface connected; no validated task action yet, so BCI controls are neutral."
                         .into();
             }
             BridgeEvent::Disconnected => {
+                bridge.set_connected(false);
                 controls.neutral();
                 bridge.status = "Interface disconnected; BCI controls are neutral.".into();
             }
-            BridgeEvent::TaskAction(action, received_at) => {
-                controls.apply_action(action, received_at);
-                bridge.status = match action {
-                    Some(BridgeAction::MoveLeft) => "Interface action: move_left".into(),
-                    Some(BridgeAction::MoveRight) => "Interface action: move_right".into(),
-                    Some(BridgeAction::Jump) => "Interface action: jump".into(),
-                    None => {
-                        "Interface abstained or sent an unsupported action; controls are neutral."
-                            .into()
-                    }
-                };
-            }
         }
     }
+    if let Some((action, received_at)) = batch.latest_action
+        && bridge.is_connected()
+    {
+        controls.apply_action(action, received_at);
+        bridge.status = match action {
+            Some(BridgeAction::MoveLeft) => "Interface action: move_left".into(),
+            Some(BridgeAction::MoveRight) => "Interface action: move_right".into(),
+            Some(BridgeAction::Jump) => "Interface action: jump".into(),
+            None => {
+                "Interface abstained or sent an unsupported action; controls are neutral.".into()
+            }
+        };
+    }
+    controls.record_blink_pulses(batch.blink_pulses);
     let action_was_active = controls.action_deadline.is_some();
     let _ = controls.controls(Instant::now());
     if action_was_active && controls.action_deadline.is_none() {
@@ -405,20 +492,91 @@ mod tests {
     }
 
     #[test]
-    fn interface_status_returns_to_neutral_after_action_timeout() {
+    fn every_blink_pulse_survives_action_coalescing_and_disconnect_clears_pending_pulses() {
         use bevy::prelude::*;
 
-        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let queue = Arc::new(Mutex::new(BridgeQueue::default()));
         let bridge = InterfaceBridge {
             queue: Arc::clone(&queue),
             status: "starting".into(),
+            connected: false,
         };
         let mut app = App::new();
         app.insert_resource(bridge)
             .init_resource::<BciControlState>()
             .add_systems(Update, update_interface);
 
-        queue.lock().unwrap().push_back(BridgeEvent::Connected);
+        push_event(&queue, BridgeEvent::Connected);
+        let now = Instant::now();
+        push_task_action(&queue, Some(BridgeAction::Jump), now);
+        push_task_action(&queue, Some(BridgeAction::Jump), now);
+        push_task_action(&queue, None, now);
+        app.update();
+
+        assert!(app.world().resource::<InterfaceBridge>().is_connected());
+        assert_eq!(
+            app.world()
+                .resource::<BciControlState>()
+                .blink_pulse_count(),
+            2
+        );
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<BciControlState>()
+                .controls(Instant::now()),
+            (0, false)
+        );
+
+        push_task_action(&queue, Some(BridgeAction::Jump), now);
+        push_event(&queue, BridgeEvent::Disconnected);
+        app.update();
+        assert!(!app.world().resource::<InterfaceBridge>().is_connected());
+        assert_eq!(
+            app.world()
+                .resource::<BciControlState>()
+                .blink_pulse_count(),
+            2,
+            "a queued pre-disconnect pulse must be discarded"
+        );
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<BciControlState>()
+                .controls(Instant::now()),
+            (0, false)
+        );
+
+        push_event(&queue, BridgeEvent::Connected);
+        push_task_action(
+            &queue,
+            Some(BridgeAction::Jump),
+            Instant::now() - ACTION_TIMEOUT - Duration::from_millis(1),
+        );
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<BciControlState>()
+                .blink_pulse_count(),
+            2,
+            "stale blink pulses must remain neutral"
+        );
+    }
+
+    #[test]
+    fn interface_status_returns_to_neutral_after_action_timeout() {
+        use bevy::prelude::*;
+
+        let queue = Arc::new(Mutex::new(BridgeQueue::default()));
+        let bridge = InterfaceBridge {
+            queue: Arc::clone(&queue),
+            status: "starting".into(),
+            connected: false,
+        };
+        let mut app = App::new();
+        app.insert_resource(bridge)
+            .init_resource::<BciControlState>()
+            .add_systems(Update, update_interface);
+
+        push_event(&queue, BridgeEvent::Connected);
         app.update();
         assert!(
             app.world()
@@ -427,10 +585,11 @@ mod tests {
                 .contains("neutral")
         );
 
-        queue.lock().unwrap().push_back(BridgeEvent::TaskAction(
+        push_task_action(
+            &queue,
             Some(BridgeAction::MoveLeft),
             Instant::now() - ACTION_TIMEOUT - Duration::from_millis(1),
-        ));
+        );
         app.update();
         assert_eq!(
             app.world().resource::<InterfaceBridge>().status(),
