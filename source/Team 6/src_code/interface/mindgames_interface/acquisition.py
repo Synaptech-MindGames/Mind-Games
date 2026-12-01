@@ -290,6 +290,17 @@ class EegController(QObject):
             self._set_status(f"Connected · session metadata unavailable: {error}")
         self.snapshotChanged.emit()
 
+    @staticmethod
+    def _format_quality_status(snapshot: EegSnapshot) -> str:
+        if snapshot.quality == "invalid_samples":
+            status = "Invalid numeric samples · chunk discarded"
+        else:
+            status = "Finite numeric samples · electrode quality not assessed"
+        if snapshot.constant_channels:
+            channels = ", ".join(f"ch{index}" for index in snapshot.constant_channels)
+            status += f" · possible flatline on {channels}"
+        return status
+
     @Slot(object)
     def _on_snapshot(self, snapshot: EegSnapshot) -> None:
         if self.sender() is not self._worker:
@@ -298,11 +309,7 @@ class EegController(QObject):
         self._waveform = list(snapshot.waveform)
         self._band_powers = dict(snapshot.band_powers)
         self._analysis_status = snapshot.analysis_status
-        self._quality_status = (
-            "Invalid numeric samples · chunk discarded"
-            if snapshot.quality == "invalid_samples"
-            else "Finite numeric samples · electrode quality not assessed"
-        )
+        self._quality_status = self._format_quality_status(snapshot)
         self.snapshotChanged.emit()
         self.snapshotAvailable.emit(snapshot)
 

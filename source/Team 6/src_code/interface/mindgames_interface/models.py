@@ -26,6 +26,7 @@ class EegSnapshot:
     quality: str = "ok"
     analysis_status: str = "Collecting EEG samples"
     task_features: tuple[tuple[str, float], ...] = ()
+    constant_channels: tuple[int, ...] = ()
 
     def to_game_message(self) -> dict[str, Any]:
         """Return the versioned, serializable subset intended for game processes."""

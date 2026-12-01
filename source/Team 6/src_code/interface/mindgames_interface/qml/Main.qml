@@ -234,7 +234,7 @@ ApplicationWindow {
                     spacing: 6
                     Label { text: "DATA STATUS"; color: mutedColor; font.pixelSize: 11; font.bold: true }
                     Label { text: eeg.qualityStatus; color: "#f4f7fb"; font.pixelSize: 14; wrapMode: Text.Wrap }
-                    Label { text: "Numeric validity only; electrode quality and focus are not classified."; color: mutedColor; font.pixelSize: 11; wrapMode: Text.Wrap }
+                    Label { text: "Only exact flatlines are warned; electrode contact and focus remain unassessed."; color: mutedColor; font.pixelSize: 11; wrapMode: Text.Wrap }
                 }
             }
         }
