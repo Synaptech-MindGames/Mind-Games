@@ -91,7 +91,7 @@ impl BciControlState {
         self.previous_action = Some(action);
     }
 
-    fn neutral(&mut self) {
+    pub(crate) fn neutral(&mut self) {
         self.direction = 0;
         self.action_deadline = None;
         self.jump_deadline = None;
@@ -159,6 +159,18 @@ impl InterfaceBridge {
 
     pub fn status(&self) -> &str {
         &self.status
+    }
+
+    pub(crate) fn game_paused(&mut self) {
+        self.status = "Game paused; BCI controls are neutral.".into();
+    }
+
+    pub(crate) fn game_resumed(&mut self) {
+        self.status = "Game resumed; waiting for a fresh task action (neutral).".into();
+    }
+
+    pub(crate) fn game_restarted(&mut self) {
+        self.status = "Game restarted; waiting for a fresh task action (neutral).".into();
     }
 
     fn drain_events(&mut self) -> Vec<BridgeEvent> {
@@ -288,7 +300,9 @@ pub fn update_interface(
     for event in bridge.drain_events() {
         match event {
             BridgeEvent::Connected => {
-                bridge.status = "Interface connected; waiting for an emitted task action.".into();
+                bridge.status =
+                    "Interface connected; no validated task action yet, so BCI controls are neutral."
+                        .into();
             }
             BridgeEvent::Disconnected => {
                 controls.neutral();
@@ -308,7 +322,11 @@ pub fn update_interface(
             }
         }
     }
+    let action_was_active = controls.action_deadline.is_some();
     let _ = controls.controls(Instant::now());
+    if action_was_active && controls.action_deadline.is_none() {
+        bridge.status = "No fresh task action; BCI controls are neutral.".into();
+    }
 }
 
 #[cfg(test)]
@@ -384,5 +402,45 @@ mod tests {
         state.apply_action(None, now + Duration::from_millis(40));
         state.apply_action(Some(BridgeAction::Jump), now + Duration::from_millis(50));
         assert_eq!(state.controls(now + Duration::from_millis(51)), (0, true));
+    }
+
+    #[test]
+    fn interface_status_returns_to_neutral_after_action_timeout() {
+        use bevy::prelude::*;
+
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let bridge = InterfaceBridge {
+            queue: Arc::clone(&queue),
+            status: "starting".into(),
+        };
+        let mut app = App::new();
+        app.insert_resource(bridge)
+            .init_resource::<BciControlState>()
+            .add_systems(Update, update_interface);
+
+        queue.lock().unwrap().push_back(BridgeEvent::Connected);
+        app.update();
+        assert!(
+            app.world()
+                .resource::<InterfaceBridge>()
+                .status()
+                .contains("neutral")
+        );
+
+        queue.lock().unwrap().push_back(BridgeEvent::TaskAction(
+            Some(BridgeAction::MoveLeft),
+            Instant::now() - ACTION_TIMEOUT - Duration::from_millis(1),
+        ));
+        app.update();
+        assert_eq!(
+            app.world().resource::<InterfaceBridge>().status(),
+            "No fresh task action; BCI controls are neutral."
+        );
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<BciControlState>()
+                .controls(Instant::now()),
+            (0, false)
+        );
     }
 }

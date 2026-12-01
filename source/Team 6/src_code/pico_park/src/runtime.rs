@@ -4,7 +4,9 @@ use crate::gameplay::{
     horizontal_direction,
 };
 use crate::levels::{HazardDefinition, LEVELS, LevelDefinition, player_spawn, rectangles_overlap};
+use crate::visuals::{GameSprites, build_game_sprites};
 use avian2d::prelude::*;
+use bevy::camera::ScalingMode;
 use bevy::input::InputPlugin;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
@@ -101,6 +103,18 @@ struct GoalDoor;
 struct HudText;
 
 #[derive(Component)]
+struct HudPanel;
+
+#[derive(Component)]
+struct PauseMenu;
+
+#[derive(Component)]
+struct FloatingKey {
+    base_y: f32,
+    phase: f32,
+}
+
+#[derive(Component)]
 struct ModeMenu;
 
 #[derive(Component)]
@@ -112,6 +126,7 @@ struct ModeSelection(Option<InputMode>);
 #[derive(Resource, Default)]
 struct GameProgress {
     started: bool,
+    paused: bool,
     key_collected: bool,
     won: bool,
     level_index: usize,
@@ -134,6 +149,7 @@ impl Plugin for PicoParkPlugin {
             .insert_resource(self.bridge.clone())
             .init_resource::<BciControlState>()
             .init_resource::<GameProgress>()
+            .init_resource::<GameSprites>()
             .init_resource::<ModeSelection>()
             .add_plugins(InputManagerPlugin::<GameAction>::default())
             .add_observer(on_mode_button_activate)
@@ -143,17 +159,21 @@ impl Plugin for PicoParkPlugin {
                 Update,
                 (
                     update_interface,
+                    toggle_pause,
                     choose_mode_with_keyboard,
                     apply_mode_selection,
                     update_mode_menu,
                     update_mode_button_styles,
                     refresh_grounded,
                     apply_player_input,
+                    animate_key,
+                    update_player_visuals,
                     respawn_fallen_players,
                     restart_game,
                     collect_key,
                     check_goal,
                     advance_level,
+                    update_pause_menu,
                     update_hud,
                 )
                     .chain(),
@@ -161,15 +181,43 @@ impl Plugin for PicoParkPlugin {
     }
 }
 
-fn setup_game(mut commands: Commands, config: Res<GameConfig>, mut progress: ResMut<GameProgress>) {
+fn setup_game(
+    mut commands: Commands,
+    config: Res<GameConfig>,
+    mut progress: ResMut<GameProgress>,
+    mut game_sprites: ResMut<GameSprites>,
+    mut images: Option<ResMut<Assets<Image>>>,
+) {
     progress.started = config.headless;
     progress.level_index = 0;
     if !config.headless {
-        commands.spawn(Camera2d);
+        if let Some(images) = images.as_deref_mut() {
+            *game_sprites = build_game_sprites(images);
+        }
+        commands.spawn((
+            Camera2d,
+            Projection::Orthographic(OrthographicProjection {
+                scaling_mode: ScalingMode::AutoMin {
+                    min_width: 1000.0,
+                    min_height: 600.0,
+                },
+                ..OrthographicProjection::default_2d()
+            }),
+        ));
+        if let Some(background) = game_sprites.background.clone() {
+            commands.spawn((
+                Sprite {
+                    image: background,
+                    custom_size: Some(Vec2::new(1400.0, 1000.0)),
+                    ..default()
+                },
+                Transform::from_xyz(0.0, 0.0, -100.0),
+            ));
+        }
     }
 
     let level = &LEVELS[progress.level_index];
-    spawn_level(&mut commands, level, config.headless);
+    spawn_level(&mut commands, level, config.headless, &game_sprites);
     for slot in 0..config.player_count {
         let spawn = player_spawn(level, slot);
         let control = player_control_for(config.input_mode, slot);
@@ -193,43 +241,61 @@ fn setup_game(mut commands: Commands, config: Res<GameConfig>, mut progress: Res
             input_map(slot),
         ));
         if !config.headless {
-            entity.insert(Sprite::from_color(color, PLAYER_SIZE));
+            if let Some(image) = game_sprites.players.get(slot as usize) {
+                entity.insert(Sprite {
+                    image: image.clone(),
+                    custom_size: Some(PLAYER_SIZE),
+                    ..default()
+                });
+            } else {
+                entity.insert(Sprite::from_color(color, PLAYER_SIZE));
+            }
         }
     }
 
     if !config.headless {
-        commands.spawn((
-            Text2d::new("MINDGAMES CO-OP PARK"),
-            TextFont {
-                font_size: FontSize::Px(23.0),
-                ..default()
-            },
-            Transform::from_xyz(-460.0, 270.0, 5.0),
-            HudText,
-        ));
-        spawn_mode_menu(&mut commands);
+        spawn_hud(&mut commands);
+        spawn_mode_menu(&mut commands, config.player_count);
+        spawn_pause_menu(&mut commands);
     }
 }
 
-fn spawn_level(commands: &mut Commands, level: &LevelDefinition, headless: bool) {
+fn spawn_level(
+    commands: &mut Commands,
+    level: &LevelDefinition,
+    headless: bool,
+    sprites: &GameSprites,
+) {
     for platform in level.platforms {
-        spawn_platform(commands, platform.center, platform.size, headless);
+        spawn_platform(commands, platform.center, platform.size, headless, sprites);
     }
     for hazard in level.hazards {
-        spawn_hazard(commands, *hazard, headless);
+        spawn_hazard(commands, *hazard, headless, sprites);
     }
 
     let mut key = commands.spawn((
         LevelObject,
         KeyItem,
         Visibility::Inherited,
+        FloatingKey {
+            base_y: level.key.y,
+            phase: level.key.x.abs() * 0.01,
+        },
         Transform::from_xyz(level.key.x, level.key.y, 1.0),
     ));
     if !headless {
-        key.insert(Sprite::from_color(
-            Color::srgb(1.0, 0.78, 0.15),
-            Vec2::new(22.0, 28.0),
-        ));
+        if let Some(image) = &sprites.key {
+            key.insert(Sprite {
+                image: image.clone(),
+                custom_size: Some(Vec2::new(30.0, 34.0)),
+                ..default()
+            });
+        } else {
+            key.insert(Sprite::from_color(
+                Color::srgb(1.0, 0.78, 0.15),
+                Vec2::new(22.0, 28.0),
+            ));
+        }
     }
 
     let mut door = commands.spawn((
@@ -238,10 +304,19 @@ fn spawn_level(commands: &mut Commands, level: &LevelDefinition, headless: bool)
         Transform::from_xyz(level.goal.x, level.goal.y, 0.0),
     ));
     if !headless {
-        door.insert(Sprite::from_color(
-            Color::srgb(0.75, 0.24, 0.34),
-            Vec2::new(74.0, 102.0),
-        ));
+        if let Some(image) = &sprites.exit {
+            door.insert(Sprite {
+                image: image.clone(),
+                color: Color::srgb(0.75, 0.24, 0.34),
+                custom_size: Some(Vec2::new(74.0, 102.0)),
+                ..default()
+            });
+        } else {
+            door.insert(Sprite::from_color(
+                Color::srgb(0.75, 0.24, 0.34),
+                Vec2::new(74.0, 102.0),
+            ));
+        }
         commands.spawn((
             LevelObject,
             Text2d::new("EXIT"),
@@ -254,7 +329,12 @@ fn spawn_level(commands: &mut Commands, level: &LevelDefinition, headless: bool)
     }
 }
 
-fn spawn_hazard(commands: &mut Commands, hazard: HazardDefinition, headless: bool) {
+fn spawn_hazard(
+    commands: &mut Commands,
+    hazard: HazardDefinition,
+    headless: bool,
+    sprites: &GameSprites,
+) {
     let mut entity = commands.spawn((
         LevelObject,
         Hazard { size: hazard.size },
@@ -264,14 +344,27 @@ fn spawn_hazard(commands: &mut Commands, hazard: HazardDefinition, headless: boo
         Transform::from_xyz(hazard.center.x, hazard.center.y, 0.5),
     ));
     if !headless {
-        entity.insert(Sprite::from_color(
-            Color::srgb(0.88, 0.20, 0.30),
-            hazard.size,
-        ));
+        if let Some(image) = &sprites.hazard {
+            entity.insert(Sprite {
+                image: image.clone(),
+                custom_size: Some(hazard.size),
+                image_mode: SpriteImageMode::Tiled {
+                    tile_x: true,
+                    tile_y: false,
+                    stretch_value: 1.0,
+                },
+                ..default()
+            });
+        } else {
+            entity.insert(Sprite::from_color(
+                Color::srgb(0.88, 0.20, 0.30),
+                hazard.size,
+            ));
+        }
     }
 }
 
-fn spawn_mode_menu(commands: &mut Commands) {
+fn spawn_mode_menu(commands: &mut Commands, player_count: u8) {
     commands
         .spawn((
             Node {
@@ -279,9 +372,10 @@ fn spawn_mode_menu(commands: &mut Commands) {
                 height: percent(100),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
+                padding: UiRect::all(px(18)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.035, 0.045, 0.065, 0.96)),
+            BackgroundColor(Color::srgba(0.025, 0.045, 0.075, 0.92)),
             ModeMenu,
             ZIndex(10),
         ))
@@ -289,68 +383,171 @@ fn spawn_mode_menu(commands: &mut Commands) {
             parent
                 .spawn((
                     Node {
-                        width: px(620),
-                        max_width: percent(90),
+                        width: percent(100),
+                        max_width: px(600),
+                        max_height: percent(94),
                         flex_direction: FlexDirection::Column,
                         align_items: AlignItems::Center,
-                        row_gap: px(14),
-                        padding: UiRect::all(px(28)),
-                        border_radius: BorderRadius::all(px(16)),
+                        row_gap: px(11),
+                        padding: UiRect::all(px(26)),
+                        border_radius: BorderRadius::all(px(18)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgb(0.10, 0.13, 0.18)),
+                    BackgroundColor(Color::srgba(0.075, 0.11, 0.16, 0.98)),
                 ))
                 .with_children(|panel| {
                     panel.spawn((
-                        Text::new("PICO PARK"),
-                        TextFont {
-                            font_size: FontSize::Px(38.0),
-                            ..default()
-                        },
-                        TextColor(Color::srgb(0.95, 0.97, 1.0)),
-                    ));
-                    panel.spawn((
-                        Text::new("Choose how you want to play"),
-                        TextFont {
-                            font_size: FontSize::Px(22.0),
-                            ..default()
-                        },
-                        TextLayout::justify(Justify::Center),
-                        TextColor(Color::srgb(0.68, 0.75, 0.84)),
-                        Node {
-                            width: percent(100),
-                            ..default()
-                        },
-                    ));
-                    spawn_mode_button(panel, InputMode::Keyboard, "Keyboard (K)");
-                    spawn_mode_button(panel, InputMode::Bci, "BCI controls (B)");
-                    panel.spawn((
-                        Text::new(
-                            "Hand tracking is not available yet.\nBCI needs configured task actions; otherwise player 1 stays neutral.",
-                        ),
-                        TextFont {
-                            font_size: FontSize::Px(16.0),
-                            ..default()
-                        },
-                        TextLayout::justify(Justify::Center),
-                        TextColor(Color::srgb(0.56, 0.63, 0.72)),
-                        Node {
-                            width: percent(100),
-                            ..default()
-                        },
-                    ));
-                    panel.spawn((
-                        Text::new("Keyboard controls: P1 A/D + Space | P2 arrows + Right Shift"),
+                        Text::new("MINDGAMES · TEAM 6"),
                         TextFont {
                             font_size: FontSize::Px(15.0),
                             ..default()
                         },
+                        TextColor(Color::srgb(0.36, 0.91, 0.74)),
+                    ));
+                    panel.spawn((
+                        Text::new("CO-OP PARK"),
+                        TextFont {
+                            font_size: FontSize::Px(40.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.96, 0.98, 1.0)),
+                    ));
+                    panel.spawn((
+                        Text::new(format!("{player_count} players · local co-op")),
+                        TextFont {
+                            font_size: FontSize::Px(18.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.62, 0.80, 0.85)),
+                    ));
+                    panel.spawn((
+                        Text::new("Choose a control mode"),
+                        TextFont {
+                            font_size: FontSize::Px(19.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.77, 0.83, 0.90)),
+                    ));
+                    spawn_mode_button(panel, InputMode::Keyboard, "KEYBOARD  ·  K");
+                    spawn_mode_button(panel, InputMode::Bci, "BCI TASK ACTIONS  ·  B");
+                    panel.spawn((
+                        Text::new(
+                            "Keyboard stays local and never connects to EEG. BCI accepts only validated emitted Pico Park actions; missing or abstaining actions stay neutral. No classifier is configured yet. Hand tracking is unavailable.",
+                        ),
+                        TextFont {
+                            font_size: FontSize::Px(14.0),
+                            ..default()
+                        },
                         TextLayout::justify(Justify::Center),
-                        TextColor(Color::srgb(0.68, 0.75, 0.84)),
+                        TextColor(Color::srgb(0.68, 0.77, 0.84)),
                         Node {
                             width: percent(100),
                             ..default()
                         },
+                    ));
+                    panel.spawn((
+                        Text::new(
+                            "P1 A/D + Space  ·  P2 ←/→ + Right Shift\nP3 J/L + I  ·  P4 numpad 4/6 + 8\nEsc pause  ·  R restart  ·  N next level",
+                        ),
+                        TextFont {
+                            font_size: FontSize::Px(14.0),
+                            ..default()
+                        },
+                        TextLayout::justify(Justify::Center),
+                        TextColor(Color::srgb(0.50, 0.66, 0.75)),
+                        Node {
+                            width: percent(100),
+                            ..default()
+                        },
+                    ));
+                });
+        });
+}
+
+fn spawn_hud(commands: &mut Commands) {
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(18),
+                top: px(18),
+                width: px(560),
+                max_width: percent(96),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(px(14)),
+                border_radius: BorderRadius::all(px(12)),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.035, 0.065, 0.095, 0.88)),
+            HudPanel,
+            ZIndex(2),
+        ))
+        .with_children(|panel| {
+            panel.spawn((
+                Text::new(""),
+                TextFont {
+                    font_size: FontSize::Px(17.0),
+                    ..default()
+                },
+                TextLayout::justify(Justify::Left),
+                TextColor(Color::srgb(0.91, 0.96, 0.98)),
+                Node {
+                    width: percent(100),
+                    ..default()
+                },
+                HudText,
+            ));
+        });
+}
+
+fn spawn_pause_menu(commands: &mut Commands) {
+    commands
+        .spawn((
+            Node {
+                width: percent(100),
+                height: percent(100),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.015, 0.025, 0.045, 0.78)),
+            PauseMenu,
+            ZIndex(20),
+        ))
+        .with_children(|parent| {
+            parent
+                .spawn((
+                    Node {
+                        width: percent(84),
+                        max_width: px(420),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        row_gap: px(12),
+                        padding: UiRect::all(px(26)),
+                        border_radius: BorderRadius::all(px(16)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.075, 0.11, 0.16)),
+                ))
+                .with_children(|panel| {
+                    panel.spawn((
+                        Text::new("PAUSED"),
+                        TextFont {
+                            font_size: FontSize::Px(34.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.96, 0.98, 1.0)),
+                    ));
+                    panel.spawn((
+                        Text::new("Esc to resume\nR to restart this level"),
+                        TextFont {
+                            font_size: FontSize::Px(19.0),
+                            ..default()
+                        },
+                        TextLayout::justify(Justify::Center),
+                        TextColor(Color::srgb(0.62, 0.80, 0.85)),
                     ));
                 });
         });
@@ -428,6 +625,42 @@ fn apply_mode_selection(
     progress.started = true;
 }
 
+fn toggle_pause(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    config: Res<GameConfig>,
+    mut progress: ResMut<GameProgress>,
+    mut virtual_time: ResMut<Time<Virtual>>,
+    mut bci: ResMut<BciControlState>,
+    mut bridge: ResMut<InterfaceBridge>,
+) {
+    if !progress.started || !keyboard.just_pressed(KeyCode::Escape) {
+        return;
+    }
+    progress.paused = !progress.paused;
+    bci.neutral();
+    if progress.paused {
+        virtual_time.pause();
+        if config.input_mode == InputMode::Bci {
+            bridge.game_paused();
+        }
+    } else {
+        virtual_time.unpause();
+        if config.input_mode == InputMode::Bci {
+            bridge.game_resumed();
+        }
+    }
+}
+
+fn update_pause_menu(progress: Res<GameProgress>, mut menus: Query<&mut Node, With<PauseMenu>>) {
+    for mut node in &mut menus {
+        node.display = if progress.paused {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+}
+
 fn update_mode_menu(progress: Res<GameProgress>, mut menus: Query<&mut Node, With<ModeMenu>>) {
     if progress.is_changed() {
         for mut node in &mut menus {
@@ -462,7 +695,13 @@ fn player_control_for(mode: InputMode, slot: u8) -> PlayerControl {
     }
 }
 
-fn spawn_platform(commands: &mut Commands, center: Vec2, size: Vec2, headless: bool) {
+fn spawn_platform(
+    commands: &mut Commands,
+    center: Vec2,
+    size: Vec2,
+    headless: bool,
+    sprites: &GameSprites,
+) {
     let mut platform = commands.spawn((
         LevelObject,
         Platform,
@@ -471,7 +710,20 @@ fn spawn_platform(commands: &mut Commands, center: Vec2, size: Vec2, headless: b
         Transform::from_xyz(center.x, center.y, 0.0),
     ));
     if !headless {
-        platform.insert(Sprite::from_color(Color::srgb(0.28, 0.35, 0.46), size));
+        if let Some(image) = &sprites.platform {
+            platform.insert(Sprite {
+                image: image.clone(),
+                custom_size: Some(size),
+                image_mode: SpriteImageMode::Tiled {
+                    tile_x: true,
+                    tile_y: true,
+                    stretch_value: 1.0,
+                },
+                ..default()
+            });
+        } else {
+            platform.insert(Sprite::from_color(Color::srgb(0.28, 0.35, 0.46), size));
+        }
     }
 }
 
@@ -516,13 +768,23 @@ fn refresh_grounded(mut players: Query<(Entity, &mut Grounded)>, collisions: Col
 }
 
 fn apply_player_input(
+    config: Res<GameConfig>,
     progress: Res<GameProgress>,
     mut bci: ResMut<BciControlState>,
+    mut bridge: ResMut<InterfaceBridge>,
     mut players: Query<(&Player, &ActionState<GameAction>, &mut PlayerInputState)>,
 ) {
+    if progress.paused {
+        bci.neutral();
+        if config.input_mode == InputMode::Bci
+            && bridge.status() != "Game paused; BCI controls are neutral."
+        {
+            bridge.game_paused();
+        }
+    }
     let bci_controls = bci.controls(Instant::now());
     for (player, actions, mut input) in &mut players {
-        if !progress.started || progress.won {
+        if !progress.started || progress.paused || progress.won {
             input.direction = 0;
             input.jump_pressed = false;
             input.jump_held = false;
@@ -549,6 +811,29 @@ fn apply_player_input(
     }
 }
 
+fn animate_key(time: Res<Time>, mut keys: Query<(&FloatingKey, &mut Transform)>) {
+    for (animation, mut transform) in &mut keys {
+        let wave = time.elapsed_secs() * 2.4 + animation.phase;
+        transform.translation.y = animation.base_y + wave.sin() * 4.0;
+        transform.rotation = Quat::from_rotation_z(wave.cos() * 0.045);
+    }
+}
+
+fn update_player_visuals(
+    mut players: Query<(&Grounded, &PlayerInputState, &mut Sprite), With<Player>>,
+) {
+    for (grounded, input, mut sprite) in &mut players {
+        if input.direction != 0 {
+            sprite.flip_x = input.direction < 0;
+        }
+        sprite.custom_size = Some(if grounded.0 {
+            PLAYER_SIZE
+        } else {
+            Vec2::new(31.0, 48.0)
+        });
+    }
+}
+
 fn apply_player_motor(
     time: Res<Time<Fixed>>,
     progress: Res<GameProgress>,
@@ -559,7 +844,7 @@ fn apply_player_motor(
         &mut PlayerInputState,
     )>,
 ) {
-    let active = progress.started && !progress.won;
+    let active = progress.started && !progress.paused && !progress.won;
     for (mut velocity, mut grounded, mut motor, mut input) in &mut players {
         let jumped = advance_platformer_motor(
             &mut velocity.0,
@@ -605,13 +890,20 @@ fn respawn_fallen_players(
             motor.0 = JumpAssistState::default();
             input.direction = 0;
             input.jump_pressed = false;
+            input.jump_held = false;
         }
     }
 }
 
+// Keep the restart's ECS resources and disjoint entity queries explicit.
+#[allow(clippy::too_many_arguments)]
 fn restart_game(
     keyboard: Res<ButtonInput<KeyCode>>,
+    config: Res<GameConfig>,
     mut progress: ResMut<GameProgress>,
+    mut virtual_time: ResMut<Time<Virtual>>,
+    mut bci: ResMut<BciControlState>,
+    mut bridge: ResMut<InterfaceBridge>,
     mut players: Query<(
         &Player,
         &mut Transform,
@@ -626,6 +918,12 @@ fn restart_game(
     if !progress.started || !keyboard.just_pressed(KeyCode::KeyR) {
         return;
     }
+    progress.paused = false;
+    virtual_time.unpause();
+    bci.neutral();
+    if config.input_mode == InputMode::Bci {
+        bridge.game_restarted();
+    }
     progress.key_collected = false;
     progress.won = false;
     for (player, mut transform, mut velocity, mut grounded, mut motor, mut input) in &mut players {
@@ -636,6 +934,7 @@ fn restart_game(
         motor.0 = JumpAssistState::default();
         input.direction = 0;
         input.jump_pressed = false;
+        input.jump_held = false;
     }
     for mut visibility in &mut key_visibility {
         *visibility = Visibility::Inherited;
@@ -650,7 +949,7 @@ fn collect_key(
     players: Query<&Transform, With<Player>>,
     mut key_items: Query<(&Transform, &mut Visibility), With<KeyItem>>,
 ) {
-    if !progress.started || progress.key_collected || progress.won {
+    if !progress.started || progress.paused || progress.key_collected || progress.won {
         return;
     }
     let player_positions: Vec<Vec2> = players
@@ -675,7 +974,7 @@ fn check_goal(
     goals: Query<&Transform, With<GoalDoor>>,
     mut door_sprites: Query<&mut Sprite, With<GoalDoor>>,
 ) {
-    if !progress.started {
+    if !progress.started || progress.paused {
         return;
     }
     let Some(goal) = goals
@@ -705,6 +1004,7 @@ fn check_goal(
 fn advance_level(
     keyboard: Res<ButtonInput<KeyCode>>,
     config: Res<GameConfig>,
+    sprites: Res<GameSprites>,
     mut commands: Commands,
     mut progress: ResMut<GameProgress>,
     level_objects: Query<Entity, With<LevelObject>>,
@@ -717,7 +1017,11 @@ fn advance_level(
         &mut PlayerInputState,
     )>,
 ) {
-    if !progress.started || !progress.won || !keyboard.just_pressed(KeyCode::KeyN) {
+    if !progress.started
+        || progress.paused
+        || !progress.won
+        || !keyboard.just_pressed(KeyCode::KeyN)
+    {
         return;
     }
     let next_index = (progress.level_index + 1) % LEVELS.len();
@@ -736,51 +1040,64 @@ fn advance_level(
         motor.0 = JumpAssistState::default();
         input.direction = 0;
         input.jump_pressed = false;
+        input.jump_held = false;
     }
     progress.level_index = next_index;
     progress.key_collected = false;
     progress.won = false;
-    spawn_level(&mut commands, level, config.headless);
+    spawn_level(&mut commands, level, config.headless, &sprites);
 }
 
 fn update_hud(
     config: Res<GameConfig>,
     bridge: Res<InterfaceBridge>,
     progress: Res<GameProgress>,
-    mut hud: Query<&mut Text2d, With<HudText>>,
+    mut panels: Query<&mut Node, With<HudPanel>>,
+    mut hud: Query<&mut Text, With<HudText>>,
     mut previous_text: Local<String>,
 ) {
-    if config.headless || !progress.started {
+    if config.headless {
+        return;
+    }
+    for mut panel in &mut panels {
+        panel.display = if progress.started {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    if !progress.started {
         return;
     }
     let level = &LEVELS[progress.level_index.min(LEVELS.len() - 1)];
-    let level_title = format!(
-        "LEVEL {}/{} · {}",
-        progress.level_index + 1,
-        LEVELS.len(),
-        level.name
-    );
-    let controls = match config.input_mode {
-        InputMode::Keyboard => "Keyboard · P1 A/D + Space · P2 Arrows + Right Shift",
-        InputMode::Bci => "BCI player 1 · task actions only · P2 uses Arrows + Right Shift",
-    };
-    let objective = if progress.won && progress.level_index + 1 == LEVELS.len() {
-        "ALL LEVELS COMPLETE! Press N to play again."
+    let objective = if progress.paused {
+        "PAUSED · Esc resumes or R restarts this level."
+    } else if progress.won && progress.level_index + 1 == LEVELS.len() {
+        "ALL LEVELS CLEAR · Press N to play again or R to replay."
     } else if progress.won {
-        "LEVEL CLEAR! Press N for the next level or R to replay."
+        "LEVEL CLEAR · Press N for the next level or R to replay."
     } else if progress.key_collected {
-        "Key found · bring every player to the green exit."
+        "Key found · regroup every player at the green exit."
     } else {
         "Find the key, then bring every player to the exit."
     };
-    let input_status = if config.input_mode == InputMode::Bci {
-        bridge.status()
+    let (mode, input_status) = if config.input_mode == InputMode::Bci {
+        ("BCI task actions", bridge.status())
     } else {
-        "Keyboard controls selected."
+        (
+            "Local keyboard co-op",
+            "Keyboard only · not connected to EEG.",
+        )
     };
     let text = format!(
-        "MINDGAMES CO-OP PARK\n{level_title}\n{}\n{controls}\n{objective}\n{input_status}\nR restarts · N next level",
-        level.hint
+        "LEVEL {}/{} · {}\n{}\n{} players · {mode}\n{}\n{}\nP1 A/D + Space · P2 ←/→ + Right Shift\nP3 J/L + I · P4 numpad 4/6 + 8\nEsc pause · R restart · N next level",
+        progress.level_index + 1,
+        LEVELS.len(),
+        level.name,
+        level.hint,
+        config.player_count,
+        objective,
+        input_status
     );
     if text == *previous_text {
         return;
@@ -834,17 +1151,21 @@ pub fn run_headless_smoke_test() -> Result<(), String> {
 pub fn run_game(player_count: u8, bridge: InterfaceBridge) {
     let config = GameConfig::new(player_count);
     App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Mind-Games Co-op Park".into(),
-                resolution: (1000, 600).into(),
-                ..default()
-            }),
-            ..default()
-        }))
+        .add_plugins(
+            DefaultPlugins
+                .set(ImagePlugin::default_nearest())
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "Mind-Games Co-op Park".into(),
+                        resolution: (1000, 600).into(),
+                        ..default()
+                    }),
+                    ..default()
+                }),
+        )
         .add_plugins(PhysicsPlugins::default().with_length_unit(50.0))
         .insert_resource(Gravity(Vec2::NEG_Y * 900.0))
-        .insert_resource(ClearColor(Color::srgb(0.08, 0.10, 0.14)))
+        .insert_resource(ClearColor(Color::srgb(0.035, 0.065, 0.12)))
         .add_plugins(PicoParkPlugin::new(config, bridge))
         .run();
 }
@@ -871,6 +1192,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .insert_resource(GameConfig::new(2))
             .init_resource::<GameProgress>()
+            .init_resource::<GameSprites>()
             .add_systems(Startup, setup_game);
 
         app.update();
@@ -878,6 +1200,20 @@ mod tests {
         let world = app.world_mut();
         let mut menus = world.query_filtered::<Entity, With<ModeMenu>>();
         assert_eq!(menus.iter(world).count(), 1);
+        let mut pause_menus = world.query_filtered::<&Node, With<PauseMenu>>();
+        let pause_menu = pause_menus.iter(world).next().unwrap();
+        assert_eq!(pause_menu.display, Display::None);
+        let mut hud_panels = world.query_filtered::<&Node, With<HudPanel>>();
+        let hud_panel = hud_panels.iter(world).next().unwrap();
+        assert_eq!(hud_panel.display, Display::None);
+        let mut projections = world.query::<&Projection>();
+        let Projection::Orthographic(projection) = projections.iter(world).next().unwrap() else {
+            panic!("game camera must use an orthographic projection");
+        };
+        assert!(matches!(
+            projection.scaling_mode,
+            ScalingMode::AutoMin { .. }
+        ));
         let mut buttons = world.query::<&ModeButton>();
         let mut modes: Vec<InputMode> = buttons.iter(world).map(|button| button.0).collect();
         modes.sort_by_key(|mode| match mode {
@@ -979,6 +1315,133 @@ mod tests {
     }
 
     #[test]
+    fn escape_pauses_and_resumes_and_restart_resets_the_paused_game() {
+        let progress = GameProgress {
+            started: true,
+            paused: false,
+            key_collected: true,
+            won: true,
+            level_index: 1,
+        };
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(GameConfig {
+                input_mode: InputMode::Bci,
+                player_count: 2,
+                headless: false,
+            })
+            .insert_resource(InterfaceBridge::start(false))
+            .init_resource::<BciControlState>()
+            .insert_resource(progress)
+            .insert_resource(ButtonInput::<KeyCode>::default())
+            .add_systems(
+                Update,
+                (toggle_pause, update_pause_menu, restart_game).chain(),
+            );
+        let pause_menu = app.world_mut().spawn((PauseMenu, Node::default())).id();
+        let spawn = Vec2::new(140.0, -80.0);
+        let player = app
+            .world_mut()
+            .spawn((
+                Player {
+                    spawn,
+                    slot: 0,
+                    control: PlayerControl::Keyboard,
+                },
+                Transform::from_xyz(-20.0, 30.0, 2.0),
+                LinearVelocity(Vec2::new(40.0, 80.0)),
+                Grounded(true),
+                PlayerMotorState::default(),
+                PlayerInputState {
+                    direction: 1,
+                    jump_pressed: true,
+                    jump_held: true,
+                },
+            ))
+            .id();
+        let key = app.world_mut().spawn((KeyItem, Visibility::Hidden)).id();
+        let door = app
+            .world_mut()
+            .spawn((
+                GoalDoor,
+                Sprite::from_color(Color::srgb(0.75, 0.24, 0.34), Vec2::ONE),
+            ))
+            .id();
+        app.update();
+
+        {
+            let mut keyboard = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keyboard.reset_all();
+            keyboard.press(KeyCode::Escape);
+        }
+        app.update();
+        assert!(app.world().resource::<GameProgress>().paused);
+        assert!(app.world().resource::<Time<Virtual>>().is_paused());
+        assert_eq!(
+            app.world().resource::<InterfaceBridge>().status(),
+            "Game paused; BCI controls are neutral."
+        );
+        assert_eq!(
+            app.world().get::<Node>(pause_menu).unwrap().display,
+            Display::Flex
+        );
+
+        {
+            let mut keyboard = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keyboard.reset_all();
+            keyboard.press(KeyCode::Escape);
+        }
+        app.update();
+        assert!(!app.world().resource::<GameProgress>().paused);
+        assert!(!app.world().resource::<Time<Virtual>>().is_paused());
+        assert_eq!(
+            app.world().resource::<InterfaceBridge>().status(),
+            "Game resumed; waiting for a fresh task action (neutral)."
+        );
+        assert_eq!(
+            app.world().get::<Node>(pause_menu).unwrap().display,
+            Display::None
+        );
+
+        {
+            let mut keyboard = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keyboard.reset_all();
+            keyboard.press(KeyCode::Escape);
+        }
+        app.update();
+        {
+            let mut keyboard = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keyboard.reset_all();
+            keyboard.press(KeyCode::KeyR);
+        }
+        app.update();
+        assert!(!app.world().resource::<GameProgress>().paused);
+        assert!(!app.world().resource::<GameProgress>().key_collected);
+        assert!(!app.world().resource::<GameProgress>().won);
+        assert!(!app.world().resource::<Time<Virtual>>().is_paused());
+        assert_eq!(
+            app.world().resource::<InterfaceBridge>().status(),
+            "Game restarted; waiting for a fresh task action (neutral)."
+        );
+        assert_eq!(
+            app.world().get::<Transform>(player).unwrap().translation,
+            Vec3::new(spawn.x, spawn.y, 2.0)
+        );
+        assert_eq!(
+            app.world().get::<LinearVelocity>(player).unwrap().0,
+            Vec2::ZERO
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(key),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(
+            app.world().get::<Sprite>(door).unwrap().color,
+            Color::srgb(0.75, 0.24, 0.34)
+        );
+    }
+
+    #[test]
     fn winning_a_level_and_pressing_next_rebuilds_its_authored_world() {
         let progress = GameProgress {
             started: true,
@@ -989,6 +1452,7 @@ mod tests {
             .insert_resource(GameConfig::headless(2))
             .insert_resource(progress)
             .insert_resource(ButtonInput::<KeyCode>::default())
+            .init_resource::<GameSprites>()
             .add_systems(Update, advance_level);
         let player = app
             .world_mut()
