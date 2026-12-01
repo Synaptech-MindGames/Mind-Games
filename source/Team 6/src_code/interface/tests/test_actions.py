@@ -194,6 +194,83 @@ def test_acquisition_worker_action_reaches_running_game(monkeypatch) -> None:
     ]
 
 
+def test_real_processor_features_reach_safe_game_fallback() -> None:
+    class ReplaySource:
+        pace_replay = False
+
+        def __init__(self) -> None:
+            self.finished = False
+            self._read = False
+
+        def connect(self) -> StreamMetadata:
+            return StreamMetadata("simulated-replay", 4, 2)
+
+        def read_chunk(self):
+            if not self._read:
+                self._read = True
+                self.finished = True
+                pattern = np.array([[0.0, 1.0], [1.0, 1.0], [0.0, 1.0], [-1.0, 1.0]])
+                return np.tile(pattern, (4, 1)), np.arange(16, dtype=float) / 4
+            return np.empty((0, 2)), np.empty(0)
+
+        def close(self) -> None:
+            pass
+
+    class RunningProcess:
+        def state(self):
+            return QProcess.ProcessState.Running
+
+    class MessageSink:
+        def __init__(self) -> None:
+            self.messages = []
+
+        def send_message(self, message):
+            self.messages.append(message)
+            return True
+
+    feature_names = ("ch0.demeaned_rms", "ch1.peak_to_peak")
+    task = _task(feature_names)
+    classifier = StubClassifier(
+        feature_names=feature_names,
+        expected_features={
+            "ch0.demeaned_rms": float(np.sqrt(0.5)),
+            "ch1.peak_to_peak": 0.0,
+        },
+    )
+    worker = AcquisitionWorker(ReplaySource)
+    worker.configure_task(task, classifier)
+    snapshots: list[EegSnapshot] = []
+    worker.snapshotReady.connect(snapshots.append)
+    controller = EegController()
+    launcher = GameLauncher()
+    sink = MessageSink()
+    launcher._process = RunningProcess()
+    launcher._host = sink
+    worker.actionReady.connect(controller.actionAvailable)
+    controller.actionAvailable.connect(launcher.publish_action)
+
+    worker.run()
+
+    assert len(snapshots) == 1
+    assert snapshots[0].quality == "finite_samples_only"
+    assert dict(snapshots[0].task_features) == classifier.expected_features
+    assert "task_features" not in snapshots[0].to_game_message()
+    assert classifier.calls == 0
+    assert sink.messages == [
+        {
+            "version": 1,
+            "type": "task_action",
+            "task": "mindball",
+            "source": "simulated-replay",
+            "timestamp": 3.75,
+            "action": "noop",
+            "confidence": None,
+            "status": "abstained",
+            "reason": "Signal quality is not verified",
+        }
+    ]
+
+
 def test_unknown_signal_quality_abstains_before_prediction() -> None:
     classifier = StubClassifier()
     decision = TaskActionPipeline().decide(
