@@ -2,8 +2,11 @@ use crate::bridge::{BciControlState, InterfaceBridge, update_interface};
 use crate::gameplay::{all_players_reached_goal, can_pick_up_key, horizontal_direction};
 use avian2d::prelude::*;
 use bevy::input::InputPlugin;
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
+use bevy::ui::{Pressed, ZIndex};
+use bevy::ui_widgets::{Activate, Button as UiButton};
 use leafwing_input_manager::prelude::*;
 use std::time::{Duration, Instant};
 
@@ -23,7 +26,6 @@ const GOAL_POSITION: Vec2 = Vec2::new(420.0, -155.0);
 pub enum InputMode {
     Keyboard,
     Bci,
-    HandTracking,
 }
 
 #[derive(Debug, Clone, Copy, Resource)]
@@ -34,17 +36,17 @@ pub struct GameConfig {
 }
 
 impl GameConfig {
-    pub fn new(input_mode: InputMode, player_count: u8) -> Self {
+    pub fn new(player_count: u8) -> Self {
         Self {
-            input_mode,
+            input_mode: InputMode::Keyboard,
             player_count: player_count.clamp(1, 4),
             headless: false,
         }
     }
 
-    fn headless(input_mode: InputMode, player_count: u8) -> Self {
+    fn headless(player_count: u8) -> Self {
         Self {
-            input_mode,
+            input_mode: InputMode::Keyboard,
             player_count: player_count.clamp(1, 4),
             headless: true,
         }
@@ -61,14 +63,14 @@ enum GameAction {
 #[derive(Component, Clone, Copy)]
 struct Player {
     spawn: Vec2,
+    slot: u8,
     control: PlayerControl,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlayerControl {
     Keyboard,
     Bci,
-    UnavailableHandTracking,
 }
 
 #[derive(Component, Default)]
@@ -88,8 +90,18 @@ struct GoalDoor;
 #[derive(Component)]
 struct HudText;
 
+#[derive(Component)]
+struct ModeMenu;
+
+#[derive(Component)]
+struct ModeButton(InputMode);
+
+#[derive(Resource, Default)]
+struct ModeSelection(Option<InputMode>);
+
 #[derive(Resource, Default)]
 struct GameProgress {
+    started: bool,
     key_collected: bool,
     won: bool,
 }
@@ -111,12 +123,18 @@ impl Plugin for PicoParkPlugin {
             .insert_resource(self.bridge.clone())
             .init_resource::<BciControlState>()
             .init_resource::<GameProgress>()
+            .init_resource::<ModeSelection>()
             .add_plugins(InputManagerPlugin::<GameAction>::default())
+            .add_observer(on_mode_button_activate)
             .add_systems(Startup, setup_game)
             .add_systems(
                 Update,
                 (
                     update_interface,
+                    choose_mode_with_keyboard,
+                    apply_mode_selection,
+                    update_mode_menu,
+                    update_mode_button_styles,
                     refresh_grounded,
                     apply_player_input,
                     respawn_fallen_players,
@@ -130,7 +148,8 @@ impl Plugin for PicoParkPlugin {
     }
 }
 
-fn setup_game(mut commands: Commands, config: Res<GameConfig>) {
+fn setup_game(mut commands: Commands, config: Res<GameConfig>, mut progress: ResMut<GameProgress>) {
+    progress.started = config.headless;
     if !config.headless {
         commands.spawn(Camera2d);
     }
@@ -162,18 +181,14 @@ fn setup_game(mut commands: Commands, config: Res<GameConfig>) {
 
     for slot in 0..config.player_count {
         let spawn = PLAYER_SPAWNS[slot as usize];
-        let control = if slot == 0 {
-            match config.input_mode {
-                InputMode::Keyboard => PlayerControl::Keyboard,
-                InputMode::Bci => PlayerControl::Bci,
-                InputMode::HandTracking => PlayerControl::UnavailableHandTracking,
-            }
-        } else {
-            PlayerControl::Keyboard
-        };
+        let control = player_control_for(config.input_mode, slot);
         let color = player_color(slot);
         let mut entity = commands.spawn((
-            Player { spawn, control },
+            Player {
+                spawn,
+                slot,
+                control,
+            },
             Grounded::default(),
             RigidBody::Dynamic,
             Collider::rectangle(PLAYER_SIZE.x, PLAYER_SIZE.y),
@@ -226,6 +241,198 @@ fn setup_game(mut commands: Commands, config: Res<GameConfig>) {
             Transform::from_xyz(-460.0, 270.0, 5.0),
             HudText,
         ));
+        spawn_mode_menu(&mut commands);
+    }
+}
+
+fn spawn_mode_menu(commands: &mut Commands) {
+    commands
+        .spawn((
+            Node {
+                width: percent(100),
+                height: percent(100),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.035, 0.045, 0.065, 0.96)),
+            ModeMenu,
+            ZIndex(10),
+        ))
+        .with_children(|parent| {
+            parent
+                .spawn((
+                    Node {
+                        width: px(620),
+                        max_width: percent(90),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        row_gap: px(14),
+                        padding: UiRect::all(px(28)),
+                        border_radius: BorderRadius::all(px(16)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.10, 0.13, 0.18)),
+                ))
+                .with_children(|panel| {
+                    panel.spawn((
+                        Text::new("PICO PARK"),
+                        TextFont {
+                            font_size: FontSize::Px(38.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.95, 0.97, 1.0)),
+                    ));
+                    panel.spawn((
+                        Text::new("Choose how you want to play"),
+                        TextFont {
+                            font_size: FontSize::Px(22.0),
+                            ..default()
+                        },
+                        TextLayout::justify(Justify::Center),
+                        TextColor(Color::srgb(0.68, 0.75, 0.84)),
+                        Node {
+                            width: percent(100),
+                            ..default()
+                        },
+                    ));
+                    spawn_mode_button(panel, InputMode::Keyboard, "Keyboard (K)");
+                    spawn_mode_button(panel, InputMode::Bci, "BCI controls (B)");
+                    panel.spawn((
+                        Text::new(
+                            "Hand tracking is not available yet.\nBCI needs configured task actions; otherwise player 1 stays neutral.",
+                        ),
+                        TextFont {
+                            font_size: FontSize::Px(16.0),
+                            ..default()
+                        },
+                        TextLayout::justify(Justify::Center),
+                        TextColor(Color::srgb(0.56, 0.63, 0.72)),
+                        Node {
+                            width: percent(100),
+                            ..default()
+                        },
+                    ));
+                    panel.spawn((
+                        Text::new("Keyboard controls: P1 A/D + Space | P2 arrows + Right Shift"),
+                        TextFont {
+                            font_size: FontSize::Px(15.0),
+                            ..default()
+                        },
+                        TextLayout::justify(Justify::Center),
+                        TextColor(Color::srgb(0.68, 0.75, 0.84)),
+                        Node {
+                            width: percent(100),
+                            ..default()
+                        },
+                    ));
+                });
+        });
+}
+
+fn spawn_mode_button(parent: &mut ChildSpawnerCommands, mode: InputMode, label: &'static str) {
+    parent.spawn((
+        UiButton,
+        Hovered::default(),
+        ModeButton(mode),
+        Node {
+            width: percent(100),
+            height: px(68),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border_radius: BorderRadius::all(px(10)),
+            ..default()
+        },
+        BackgroundColor(Color::srgb(0.20, 0.31, 0.43)),
+        children![(
+            Text::new(label),
+            TextFont {
+                font_size: FontSize::Px(25.0),
+                ..default()
+            },
+            TextColor(Color::srgb(0.96, 0.98, 1.0)),
+        )],
+    ));
+}
+
+fn on_mode_button_activate(
+    activate: On<Activate>,
+    buttons: Query<&ModeButton>,
+    mut selection: ResMut<ModeSelection>,
+) {
+    if let Ok(button) = buttons.get(activate.entity) {
+        selection.0 = Some(button.0);
+    }
+}
+
+fn choose_mode_with_keyboard(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    progress: Res<GameProgress>,
+    mut selection: ResMut<ModeSelection>,
+) {
+    if progress.started {
+        return;
+    }
+    if keyboard.just_pressed(KeyCode::KeyK) {
+        selection.0 = Some(InputMode::Keyboard);
+    } else if keyboard.just_pressed(KeyCode::KeyB) {
+        selection.0 = Some(InputMode::Bci);
+    }
+}
+
+fn apply_mode_selection(
+    mut selection: ResMut<ModeSelection>,
+    mut config: ResMut<GameConfig>,
+    mut progress: ResMut<GameProgress>,
+    mut bridge: ResMut<InterfaceBridge>,
+    mut players: Query<&mut Player>,
+) {
+    if progress.started {
+        selection.0 = None;
+        return;
+    }
+    let Some(mode) = selection.0.take() else {
+        return;
+    };
+    config.input_mode = mode;
+    *bridge = InterfaceBridge::start(mode == InputMode::Bci);
+    for mut player in &mut players {
+        player.control = player_control_for(mode, player.slot);
+    }
+    progress.started = true;
+}
+
+fn update_mode_menu(progress: Res<GameProgress>, mut menus: Query<&mut Node, With<ModeMenu>>) {
+    if progress.is_changed() {
+        for mut node in &mut menus {
+            node.display = if progress.started {
+                Display::None
+            } else {
+                Display::Flex
+            };
+        }
+    }
+}
+
+fn update_mode_button_styles(
+    mut buttons: Query<(&Hovered, Has<Pressed>, &mut BackgroundColor), With<ModeButton>>,
+) {
+    for (hovered, pressed, mut background) in &mut buttons {
+        background.0 = match (hovered.get(), pressed) {
+            (_, true) => Color::srgb(0.15, 0.60, 0.48),
+            (true, false) => Color::srgb(0.25, 0.43, 0.57),
+            (false, false) => Color::srgb(0.20, 0.31, 0.43),
+        };
+    }
+}
+
+fn player_control_for(mode: InputMode, slot: u8) -> PlayerControl {
+    if slot != 0 {
+        return PlayerControl::Keyboard;
+    }
+    match mode {
+        InputMode::Keyboard => PlayerControl::Keyboard,
+        InputMode::Bci => PlayerControl::Bci,
     }
 }
 
@@ -291,7 +498,7 @@ fn apply_player_input(
 ) {
     let now = Instant::now();
     let bci_controls = bci.controls(now);
-    if progress.won {
+    if !progress.started || progress.won {
         for (_, _, _, mut velocity) in &mut players {
             velocity.x = 0.0;
         }
@@ -308,7 +515,6 @@ fn apply_player_input(
                 actions.just_pressed(&GameAction::Jump),
             ),
             PlayerControl::Bci => (bci_controls.0, bci_controls.1),
-            PlayerControl::UnavailableHandTracking => (0, false),
         };
         velocity.x = f32::from(direction) * PLAYER_SPEED;
         if jump && grounded.0 {
@@ -337,7 +543,7 @@ fn restart_game(
     mut key_visibility: Query<&mut Visibility, With<KeyItem>>,
     mut door_sprites: Query<&mut Sprite, With<GoalDoor>>,
 ) {
-    if !keyboard.just_pressed(KeyCode::KeyR) {
+    if !progress.started || !keyboard.just_pressed(KeyCode::KeyR) {
         return;
     }
     progress.key_collected = false;
@@ -361,7 +567,7 @@ fn collect_key(
     players: Query<&Transform, With<Player>>,
     mut key_visibility: Query<&mut Visibility, With<KeyItem>>,
 ) {
-    if progress.key_collected || progress.won {
+    if !progress.started || progress.key_collected || progress.won {
         return;
     }
     let picked_up = players
@@ -380,6 +586,9 @@ fn check_goal(
     players: Query<&Transform, With<Player>>,
     mut door_sprites: Query<&mut Sprite, With<GoalDoor>>,
 ) {
+    if !progress.started {
+        return;
+    }
     if progress.key_collected {
         for mut sprite in &mut door_sprites {
             sprite.color = Color::srgb(0.22, 0.77, 0.43);
@@ -404,13 +613,12 @@ fn update_hud(
     mut hud: Query<&mut Text2d, With<HudText>>,
     mut previous_text: Local<String>,
 ) {
-    if config.headless {
+    if config.headless || !progress.started {
         return;
     }
     let controls = match config.input_mode {
         InputMode::Keyboard => "Keyboard · P1 A/D + Space · P2 Arrows + Right Shift",
         InputMode::Bci => "BCI player 1 · task actions only · P2 uses Arrows + Right Shift",
-        InputMode::HandTracking => "Hand tracking provider unavailable · player 1 stays neutral",
     };
     let objective = if progress.won {
         "YOU WIN! Press R to restart."
@@ -419,10 +627,12 @@ fn update_hud(
     } else {
         "Find the key, then bring every player to the exit."
     };
-    let text = format!(
-        "MINDGAMES CO-OP PARK\n{controls}\n{objective}\n{}\nR restarts",
+    let input_status = if config.input_mode == InputMode::Bci {
         bridge.status()
-    );
+    } else {
+        "Keyboard controls selected."
+    };
+    let text = format!("MINDGAMES CO-OP PARK\n{controls}\n{objective}\n{input_status}\nR restarts");
     if text == *previous_text {
         return;
     }
@@ -433,7 +643,7 @@ fn update_hud(
 }
 
 pub fn run_headless_smoke_test() -> Result<(), String> {
-    let config = GameConfig::headless(InputMode::Keyboard, 2);
+    let config = GameConfig::headless(2);
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -472,8 +682,8 @@ pub fn run_headless_smoke_test() -> Result<(), String> {
     Ok(())
 }
 
-pub fn run_game(input_mode: InputMode, player_count: u8, bridge: InterfaceBridge) {
-    let config = GameConfig::new(input_mode, player_count);
+pub fn run_game(player_count: u8, bridge: InterfaceBridge) {
+    let config = GameConfig::new(player_count);
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
@@ -488,4 +698,134 @@ pub fn run_game(input_mode: InputMode, player_count: u8, bridge: InterfaceBridge
         .insert_resource(ClearColor(Color::srgb(0.08, 0.10, 0.14)))
         .add_plugins(PicoParkPlugin::new(config, bridge))
         .run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app_with_mode_selection() -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(GameConfig::new(2))
+            .insert_resource(InterfaceBridge::start(false))
+            .init_resource::<GameProgress>()
+            .init_resource::<ModeSelection>()
+            .add_observer(on_mode_button_activate)
+            .add_systems(Update, apply_mode_selection);
+        app
+    }
+
+    #[test]
+    fn startup_menu_offers_only_supported_control_modes() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(GameConfig::new(2))
+            .init_resource::<GameProgress>()
+            .add_systems(Startup, setup_game);
+
+        app.update();
+
+        let world = app.world_mut();
+        let mut menus = world.query_filtered::<Entity, With<ModeMenu>>();
+        assert_eq!(menus.iter(world).count(), 1);
+        let mut buttons = world.query::<&ModeButton>();
+        let mut modes: Vec<InputMode> = buttons.iter(world).map(|button| button.0).collect();
+        modes.sort_by_key(|mode| match mode {
+            InputMode::Keyboard => 0,
+            InputMode::Bci => 1,
+        });
+        assert_eq!(modes, [InputMode::Keyboard, InputMode::Bci]);
+    }
+
+    #[test]
+    fn bci_mode_button_starts_game_and_assigns_controls() {
+        let mut app = app_with_mode_selection();
+        let player_one = app
+            .world_mut()
+            .spawn(Player {
+                spawn: Vec2::ZERO,
+                slot: 0,
+                control: PlayerControl::Keyboard,
+            })
+            .id();
+        let player_two = app
+            .world_mut()
+            .spawn(Player {
+                spawn: Vec2::ZERO,
+                slot: 1,
+                control: PlayerControl::Bci,
+            })
+            .id();
+        let button = app.world_mut().spawn(ModeButton(InputMode::Bci)).id();
+
+        app.world_mut().trigger(Activate { entity: button });
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<GameConfig>().input_mode,
+            InputMode::Bci
+        );
+        assert!(app.world().resource::<GameProgress>().started);
+        assert_eq!(
+            app.world().get::<Player>(player_one).unwrap().control,
+            PlayerControl::Bci
+        );
+        assert_eq!(
+            app.world().get::<Player>(player_two).unwrap().control,
+            PlayerControl::Keyboard
+        );
+    }
+
+    #[test]
+    fn keyboard_mode_button_starts_game_with_local_controls() {
+        let mut app = app_with_mode_selection();
+        let player_one = app
+            .world_mut()
+            .spawn(Player {
+                spawn: Vec2::ZERO,
+                slot: 0,
+                control: PlayerControl::Bci,
+            })
+            .id();
+        let button = app.world_mut().spawn(ModeButton(InputMode::Keyboard)).id();
+
+        app.world_mut().trigger(Activate { entity: button });
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<GameConfig>().input_mode,
+            InputMode::Keyboard
+        );
+        assert!(app.world().resource::<GameProgress>().started);
+        assert_eq!(
+            app.world().get::<Player>(player_one).unwrap().control,
+            PlayerControl::Keyboard
+        );
+        assert_eq!(
+            app.world().resource::<InterfaceBridge>().status(),
+            "Keyboard mode"
+        );
+    }
+
+    #[test]
+    fn keyboard_shortcut_selects_mode_from_inside_game() {
+        let mut app = app_with_mode_selection();
+        app.insert_resource(ButtonInput::<KeyCode>::default())
+            .add_systems(
+                Update,
+                choose_mode_with_keyboard.before(apply_mode_selection),
+            );
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyB);
+
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<GameConfig>().input_mode,
+            InputMode::Bci
+        );
+        assert!(app.world().resource::<GameProgress>().started);
+    }
 }
