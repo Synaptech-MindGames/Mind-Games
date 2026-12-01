@@ -24,6 +24,7 @@ def main() -> int:
     engine.rootContext().setContextProperty("eeg", eeg)
     engine.rootContext().setContextProperty("games", games)
     eeg.snapshotAvailable.connect(games.publish_eeg)
+    eeg.actionAvailable.connect(games.publish_action)
     application.aboutToQuit.connect(eeg.shutdown)
     application.aboutToQuit.connect(games.stop)
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import Property, QObject, QThread, Signal, Slot
 from PySide6.QtWidgets import QFileDialog
 
+from .actions import TaskActionPipeline, TaskClassifier, TaskDefinition
 from .models import EegSnapshot, StreamMetadata
 from .processing import EegProcessor
 from .session_store import SessionStore
@@ -18,12 +19,28 @@ from .sources import BrainFlowEegSource, CsvReplaySource, EegSource, LslEegSourc
 class AcquisitionWorker(QThread):
     metadataReady = Signal(object)
     snapshotReady = Signal(object)
+    actionReady = Signal(object)
     statusReady = Signal(str)
 
     def __init__(self, source_factory: Callable[[], EegSource], parent=None) -> None:
         super().__init__(parent)
         self._source_factory = source_factory
         self._stop_requested = threading.Event()
+        self._task_lock = threading.Lock()
+        self._task_definition: TaskDefinition | None = None
+        self._task_classifier: TaskClassifier | None = None
+        self._task_action_pipeline = TaskActionPipeline()
+
+    def configure_task(
+        self,
+        task: TaskDefinition | None,
+        classifier: TaskClassifier | None,
+    ) -> None:
+        if task is None and classifier is not None:
+            raise ValueError("a classifier requires an active task definition")
+        with self._task_lock:
+            self._task_definition = task
+            self._task_classifier = classifier
 
     def request_stop(self) -> None:
         self._stop_requested.set()
@@ -50,6 +67,23 @@ class AcquisitionWorker(QThread):
                 snapshot = processor.consume(samples, timestamps)
                 if snapshot is not None:
                     self.snapshotReady.emit(snapshot)
+                    with self._task_lock:
+                        task = self._task_definition
+                        classifier = self._task_classifier
+                    if task is not None:
+                        try:
+                            decision = self._task_action_pipeline.decide(
+                                snapshot,
+                                task,
+                                classifier,
+                            )
+                        except Exception:
+                            decision = self._task_action_pipeline.neutral_decision(
+                                snapshot,
+                                task,
+                                "Task action evaluation failed",
+                            )
+                        self.actionReady.emit(decision)
                 if source.pace_replay and metadata.sample_rate:
                     self._stop_requested.wait(samples.shape[0] / metadata.sample_rate)
         except Exception as error:
@@ -70,6 +104,7 @@ class EegController(QObject):
     statusChanged = Signal()
     snapshotChanged = Signal()
     snapshotAvailable = Signal(object)
+    actionAvailable = Signal(object)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -85,6 +120,21 @@ class EegController(QObject):
         self._quality_status = "Not connected"
         self._store: SessionStore | None = None
         self._session_id: str | None = None
+        self._task_definition: TaskDefinition | None = None
+        self._task_classifier: TaskClassifier | None = None
+
+    def configure_task(
+        self,
+        task: TaskDefinition | None,
+        classifier: TaskClassifier | None = None,
+    ) -> None:
+        """Set the active task adapter; absent models produce only neutral decisions."""
+        if task is None and classifier is not None:
+            raise ValueError("a classifier requires an active task definition")
+        self._task_definition = task
+        self._task_classifier = classifier
+        if self._worker is not None:
+            self._worker.configure_task(task, classifier)
 
     @Property(str, notify=statusChanged)
     def status(self) -> str:
@@ -214,9 +264,11 @@ class EegController(QObject):
         self._analysis_status = "Waiting for source"
         self._quality_status = "Not connected"
         worker = AcquisitionWorker(source_factory)
+        worker.configure_task(self._task_definition, self._task_classifier)
         self._worker = worker
         worker.metadataReady.connect(self._on_metadata)
         worker.snapshotReady.connect(self._on_snapshot)
+        worker.actionReady.connect(self.actionAvailable)
         worker.statusReady.connect(self._on_worker_status)
         worker.finished.connect(self._on_worker_finished)
         self._set_status("Connecting…")
