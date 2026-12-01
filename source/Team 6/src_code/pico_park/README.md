@@ -1,6 +1,6 @@
 # Mind-Games co-op park
 
-A small playable 2D co-op platform course built with Rust, Bevy 0.20.1, Avian2D 0.8, and Leafwing Input Manager 0.22.
+A local 2D co-op platform game with three authored stages, built with Rust, Bevy 0.20.1, Avian2D 0.8, and Leafwing Input Manager 0.22.
 
 ## Build and run
 
@@ -18,9 +18,10 @@ Keyboard controls:
 - Player 2: left/right arrows to move, right `Shift` to jump.
 - Player 3: `J` / `L` to move, `I` to jump.
 - Player 4: numpad `4` / `6` to move, numpad `8` to jump.
-- `R` restarts the level.
+- `R` restarts the current level.
+- `N` advances after every active player reaches the unlocked exit; after the final stage, it returns to the first.
 
-Find the key on the platforms, then bring every active player to the exit. Players that fall off the level respawn at their starting positions. `--players` accepts 1–4.
+The authored stages are defined in `src/levels.rs`: First Steps introduces platform traversal, Tandem Rise puts the key on a high ledge that encourages player stacking, and Switchback adds a spike hazard. All players must collect the key and regroup at the exit. Falling or touching spikes returns a player to their stage spawn. The fixed-step movement motor uses acceleration, a speed cap, ground/air friction, jump buffering, coyote time, variable-height jumps, and Avian contact-based grounding. `--players` accepts 1–4.
 
 The Team 6 interface registers one `Pico Park` game and launches `mindgames-pico-park` without input-mode arguments. Install it with `cargo install --path .` from this directory, and ensure Cargo's bin directory is on `PATH`. After launch, choose **Keyboard** or **BCI controls** in the game menu (or press `K` or `B`). Keyboard mode stays local and does not connect to the EEG interface. BCI mode connects using the launcher's `MINDGAMES_HOST`, `MINDGAMES_PORT`, and one-time `MINDGAMES_TOKEN`. It accepts only version-1 `task_action` messages for task `pico-park` whose status is `emitted`, whose timestamp and confidence are valid, and whose action is `move_left`, `move_right`, or `jump`. Abstention, `noop`, unknown actions, malformed messages, stale actions, and disconnects leave the BCI-controlled player neutral. EEG snapshots are ignored. No task classifier or usable-quality source is configured in the current interface, so BCI mode does not currently produce movement actions. Hand tracking is not available yet.
 
