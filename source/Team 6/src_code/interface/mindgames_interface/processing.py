@@ -80,6 +80,7 @@ class EegProcessor:
         self._band_variation: tuple[tuple[str, float], ...] = ()
         self._task_feature_names: tuple[str, ...] = ()
         self._task_features: tuple[tuple[str, float], ...] = ()
+        self._constant_channels: tuple[int, ...] = ()
         self._analysis_failure: str | None = None
 
     def set_task_feature_names(self, feature_names: tuple[str, ...]) -> None:
@@ -107,6 +108,7 @@ class EegProcessor:
 
         self._sample_count += data.shape[0]
         self._task_features = ()
+        self._constant_channels = ()
         timestamp = float(times[-1])
         if not np.isfinite(timestamp) or not np.isfinite(data).all():
             return self._snapshot(
@@ -126,6 +128,11 @@ class EegProcessor:
             and len(self._window) >= self._window_size
         ):
             window = np.ascontiguousarray(np.asarray(self._window), dtype=np.float64)
+            if window.shape[0] >= 2:
+                self._constant_channels = tuple(
+                    int(index)
+                    for index in np.flatnonzero(np.ptp(window, axis=0) == 0.0)
+                )
             self._task_features = extract_time_domain_features(
                 window,
                 self._task_feature_names,
@@ -177,4 +184,5 @@ class EegProcessor:
             quality=quality,
             analysis_status=analysis_status,
             task_features=self._task_features,
+            constant_channels=self._constant_channels,
         )
