@@ -185,11 +185,17 @@ fn setup_game(
     mut commands: Commands,
     config: Res<GameConfig>,
     mut progress: ResMut<GameProgress>,
+    mut virtual_time: ResMut<Time<Virtual>>,
     mut game_sprites: ResMut<GameSprites>,
     mut images: Option<ResMut<Assets<Image>>>,
 ) {
     progress.started = config.headless;
     progress.level_index = 0;
+    if progress.started {
+        virtual_time.unpause();
+    } else {
+        virtual_time.pause();
+    }
     if !config.headless {
         if let Some(images) = images.as_deref_mut() {
             *game_sprites = build_game_sprites(images);
@@ -607,6 +613,7 @@ fn apply_mode_selection(
     mut selection: ResMut<ModeSelection>,
     mut config: ResMut<GameConfig>,
     mut progress: ResMut<GameProgress>,
+    mut virtual_time: ResMut<Time<Virtual>>,
     mut bridge: ResMut<InterfaceBridge>,
     mut players: Query<&mut Player>,
 ) {
@@ -623,6 +630,7 @@ fn apply_mode_selection(
         player.control = player_control_for(mode, player.slot);
     }
     progress.started = true;
+    virtual_time.unpause();
 }
 
 fn toggle_pause(
@@ -863,6 +871,7 @@ fn apply_player_motor(
 }
 
 fn respawn_fallen_players(
+    progress: Res<GameProgress>,
     mut players: Query<(
         &Player,
         &mut Transform,
@@ -873,6 +882,9 @@ fn respawn_fallen_players(
     )>,
     hazards: Query<(&Transform, &Hazard), Without<Player>>,
 ) {
+    if !progress.started || progress.paused {
+        return;
+    }
     for (player, mut transform, mut velocity, mut grounded, mut motor, mut input) in &mut players {
         let hazard_collision = hazards.iter().any(|(hazard_transform, hazard)| {
             rectangles_overlap(
@@ -1183,6 +1195,7 @@ mod tests {
             .init_resource::<ModeSelection>()
             .add_observer(on_mode_button_activate)
             .add_systems(Update, apply_mode_selection);
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
         app
     }
 
@@ -1196,6 +1209,7 @@ mod tests {
             .add_systems(Startup, setup_game);
 
         app.update();
+        assert!(app.world().resource::<Time<Virtual>>().is_paused());
 
         let world = app.world_mut();
         let mut menus = world.query_filtered::<Entity, With<ModeMenu>>();
@@ -1247,6 +1261,7 @@ mod tests {
         app.world_mut().trigger(Activate { entity: button });
         app.update();
 
+        assert!(!app.world().resource::<Time<Virtual>>().is_paused());
         assert_eq!(
             app.world().resource::<GameConfig>().input_mode,
             InputMode::Bci
@@ -1278,6 +1293,7 @@ mod tests {
         app.world_mut().trigger(Activate { entity: button });
         app.update();
 
+        assert!(!app.world().resource::<Time<Virtual>>().is_paused());
         assert_eq!(
             app.world().resource::<GameConfig>().input_mode,
             InputMode::Keyboard
@@ -1312,6 +1328,92 @@ mod tests {
             InputMode::Bci
         );
         assert!(app.world().resource::<GameProgress>().started);
+    }
+
+    #[test]
+    fn respawn_waits_until_the_game_has_started_and_resumed() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(GameProgress::default())
+            .add_systems(Update, respawn_fallen_players);
+        let spawn = Vec2::new(120.0, 80.0);
+        let start = Vec3::new(0.0, -500.0, 2.0);
+        let player = app
+            .world_mut()
+            .spawn((
+                Player {
+                    spawn,
+                    slot: 0,
+                    control: PlayerControl::Keyboard,
+                },
+                Transform::from_translation(start),
+                LinearVelocity(Vec2::new(25.0, -30.0)),
+                Grounded(true),
+                PlayerMotorState::default(),
+                PlayerInputState {
+                    direction: 1,
+                    jump_pressed: true,
+                    jump_held: true,
+                },
+            ))
+            .id();
+        app.world_mut().spawn((
+            Hazard {
+                size: Vec2::splat(50.0),
+            },
+            Transform::from_translation(start),
+        ));
+
+        app.update();
+        assert_eq!(
+            app.world().get::<Transform>(player).unwrap().translation,
+            start
+        );
+        assert_eq!(
+            app.world().get::<LinearVelocity>(player).unwrap().0,
+            Vec2::new(25.0, -30.0)
+        );
+        assert!(app.world().get::<Grounded>(player).unwrap().0);
+        let input = app.world().get::<PlayerInputState>(player).unwrap();
+        assert_eq!(input.direction, 1);
+        assert!(input.jump_pressed);
+        assert!(input.jump_held);
+
+        {
+            let mut progress = app.world_mut().resource_mut::<GameProgress>();
+            progress.started = true;
+            progress.paused = true;
+        }
+        app.update();
+        assert_eq!(
+            app.world().get::<Transform>(player).unwrap().translation,
+            start
+        );
+        assert_eq!(
+            app.world().get::<LinearVelocity>(player).unwrap().0,
+            Vec2::new(25.0, -30.0)
+        );
+        assert!(app.world().get::<Grounded>(player).unwrap().0);
+        let input = app.world().get::<PlayerInputState>(player).unwrap();
+        assert_eq!(input.direction, 1);
+        assert!(input.jump_pressed);
+        assert!(input.jump_held);
+
+        app.world_mut().resource_mut::<GameProgress>().paused = false;
+        app.update();
+        assert_eq!(
+            app.world().get::<Transform>(player).unwrap().translation,
+            Vec3::new(spawn.x, spawn.y, 2.0)
+        );
+        assert_eq!(
+            app.world().get::<LinearVelocity>(player).unwrap().0,
+            Vec2::ZERO
+        );
+        assert!(!app.world().get::<Grounded>(player).unwrap().0);
+        let input = app.world().get::<PlayerInputState>(player).unwrap();
+        assert_eq!(input.direction, 0);
+        assert!(!input.jump_pressed);
+        assert!(!input.jump_held);
     }
 
     #[test]
