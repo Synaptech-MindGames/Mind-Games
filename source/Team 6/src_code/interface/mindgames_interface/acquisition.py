@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from queue import Empty, Full, Queue
 
 from PySide6.QtCore import Property, QObject, QThread, Signal, Slot
 from PySide6.QtWidgets import QFileDialog
@@ -12,7 +14,7 @@ from PySide6.QtWidgets import QFileDialog
 from .actions import TaskActionPipeline, TaskClassifier, TaskDefinition
 from .models import EegSnapshot, StreamMetadata
 from .processing import EegProcessor
-from .recording import RawRecordingWriter
+from .recording import EventMarkerWriter, RawRecordingWriter
 from .session_store import SessionStore
 from .sources import BrainFlowEegSource, CsvReplaySource, EegSource, LslEegSource
 
@@ -33,6 +35,9 @@ class AcquisitionWorker(QThread):
         self._task_action_pipeline = TaskActionPipeline()
         self._raw_recording_path: Path | None = None
         self._raw_recording_consent = False
+        self._event_marker_queue: Queue[tuple[float, str]] = Queue(maxsize=512)
+        self._event_marker_lock = threading.Lock()
+        self._accept_event_markers = False
 
     def configure_task(
         self,
@@ -61,13 +66,72 @@ class AcquisitionWorker(QThread):
             raise ValueError("a recording destination requires explicit consent")
         self._raw_recording_path = Path(path) if path is not None else None
         self._raw_recording_consent = consent_confirmed
+        with self._event_marker_lock:
+            self._accept_event_markers = consent_confirmed
+
+    def queue_event_marker(self, timestamp: float, label: str) -> bool:
+        if not self._raw_recording_consent or self._raw_recording_path is None:
+            return False
+        if isinstance(timestamp, bool):
+            return False
+        try:
+            source_timestamp = float(timestamp)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        normalized_label = " ".join(label.split()) if isinstance(label, str) else ""
+        if (
+            not math.isfinite(source_timestamp)
+            or not normalized_label
+            or len(normalized_label) > 120
+            or "\x00" in normalized_label
+        ):
+            return False
+        with self._event_marker_lock:
+            if not self._accept_event_markers or self._stop_requested.is_set():
+                return False
+            try:
+                self._event_marker_queue.put_nowait((source_timestamp, normalized_label))
+            except Full:
+                return False
+        return True
+
+    def _drain_event_markers(
+        self,
+        writer: EventMarkerWriter | None,
+    ) -> EventMarkerWriter | None:
+        while True:
+            try:
+                timestamp, label = self._event_marker_queue.get_nowait()
+            except Empty:
+                return writer
+            if writer is None:
+                if self._raw_recording_path is None:
+                    self.statusReady.emit(
+                        "Event marker not recorded: no raw recording destination"
+                    )
+                    continue
+                event_path = self._raw_recording_path.with_name(
+                    f"{self._raw_recording_path.stem}.events.csv"
+                )
+                try:
+                    writer = EventMarkerWriter(event_path, consent_confirmed=True)
+                except Exception as error:
+                    self.statusReady.emit(f"Event marker not recorded: {error}")
+                    continue
+            try:
+                writer.write_marker(timestamp, label)
+            except Exception as error:
+                self.statusReady.emit(f"Event marker not recorded: {error}")
 
     def request_stop(self) -> None:
+        with self._event_marker_lock:
+            self._accept_event_markers = False
         self._stop_requested.set()
 
     def run(self) -> None:
         source: EegSource | None = None
         raw_writer: RawRecordingWriter | None = None
+        event_writer: EventMarkerWriter | None = None
         try:
             source = self._source_factory()
             metadata = source.connect()
@@ -98,6 +162,7 @@ class AcquisitionWorker(QThread):
                     continue
                 if raw_writer is not None:
                     raw_writer.write_chunk(samples, timestamps)
+                    event_writer = self._drain_event_markers(event_writer)
                 with self._task_lock:
                     task = self._task_definition
                     classifier = self._task_classifier
@@ -124,6 +189,15 @@ class AcquisitionWorker(QThread):
         except Exception as error:
             self.statusReady.emit(f"EEG source error: {error}")
         finally:
+            with self._event_marker_lock:
+                self._accept_event_markers = False
+            if raw_writer is not None:
+                event_writer = self._drain_event_markers(event_writer)
+            if event_writer is not None:
+                try:
+                    event_writer.close()
+                except Exception as error:
+                    self.statusReady.emit(f"Event marker sidecar closed with an error: {error}")
             if raw_writer is not None:
                 try:
                     raw_writer.close()
@@ -164,6 +238,7 @@ class EegController(QObject):
         self._task_classifier: TaskClassifier | None = None
         self._raw_recording_path: Path | None = None
         self._raw_recording_consent = False
+        self._latest_timestamp: float | None = None
 
     def configure_task(
         self,
@@ -197,6 +272,16 @@ class EegController(QObject):
     @Property(bool, notify=snapshotChanged)
     def acquisitionRunning(self) -> bool:
         return self._worker is not None and self._worker.isRunning()
+
+    @Property(bool, notify=snapshotChanged)
+    def canMarkEvent(self) -> bool:
+        return (
+            self._raw_recording_consent
+            and self._raw_recording_path is not None
+            and self._latest_timestamp is not None
+            and math.isfinite(self._latest_timestamp)
+            and self.acquisitionRunning
+        )
 
     @Property(str, notify=snapshotChanged)
     def sourceName(self) -> str:
@@ -296,6 +381,29 @@ class EegController(QObject):
         self._raw_recording_consent = confirmed
         self.snapshotChanged.emit()
 
+    @Slot(str)
+    def markEvent(self, label: str) -> None:
+        normalized_label = " ".join(label.split()) if isinstance(label, str) else ""
+        if not normalized_label:
+            self._set_status("Enter an event label before marking")
+            return
+        if len(normalized_label) > 120 or "\x00" in normalized_label:
+            self._set_status("Event labels must be at most 120 non-NUL characters")
+            return
+        worker = self._worker
+        timestamp = self._latest_timestamp
+        if not self.canMarkEvent or worker is None or timestamp is None:
+            self._set_status(
+                "Event markers require an active consented recording and source samples"
+            )
+            return
+        if not worker.queue_event_marker(timestamp, normalized_label):
+            self._set_status("Event marker could not be queued")
+            return
+        self._set_status(
+            f"Event marker queued at source timestamp {timestamp:.6f}: {normalized_label}"
+        )
+
     @Slot()
     def openReplay(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -371,6 +479,7 @@ class EegController(QObject):
         self._raw_recording_path = recording_path
         self._raw_recording_consent = recording_consent
         self._sample_count = 0
+        self._latest_timestamp = None
         self._sample_rate = None
         self._channel_count = 0
         self._waveform = []
@@ -423,6 +532,7 @@ class EegController(QObject):
         if self.sender() is not self._worker:
             return
         self._sample_count = snapshot.sample_count
+        self._latest_timestamp = snapshot.timestamp
         self._waveform = list(snapshot.waveform)
         self._band_powers = dict(snapshot.band_powers)
         self._analysis_status = snapshot.analysis_status
@@ -451,4 +561,5 @@ class EegController(QObject):
             self._session_id = None
         self._raw_recording_path = None
         self._raw_recording_consent = False
+        self._latest_timestamp = None
         self.snapshotChanged.emit()

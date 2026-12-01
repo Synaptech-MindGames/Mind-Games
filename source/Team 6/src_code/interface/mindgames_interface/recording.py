@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 import csv
+import math
 import os
 from pathlib import Path
 from typing import TextIO
 
 import numpy as np
 from numpy.typing import ArrayLike
+
+
+def _open_exclusive_csv(path: Path) -> TextIO:
+    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        return os.fdopen(descriptor, "w", encoding="utf-8", newline="")
+    except Exception:
+        os.close(descriptor)
+        raise
 
 
 class RawRecordingWriter:
@@ -33,21 +43,7 @@ class RawRecordingWriter:
         if self.path.suffix.casefold() != ".csv":
             raise ValueError("raw EEG recordings must use a .csv destination")
         self.channel_count = channel_count
-        descriptor = os.open(
-            self.path,
-            os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-            0o600,
-        )
-        try:
-            self._file: TextIO = os.fdopen(
-                descriptor,
-                "w",
-                encoding="utf-8",
-                newline="",
-            )
-        except Exception:
-            os.close(descriptor)
-            raise
+        self._file: TextIO = _open_exclusive_csv(self.path)
         self._writer = csv.writer(self._file, lineterminator="\n")
         self._closed = False
         try:
@@ -78,6 +74,57 @@ class RawRecordingWriter:
 
     def close(self) -> None:
         """Flush and close the session file; safe to call more than once."""
+        if self._closed:
+            return
+        try:
+            self._file.flush()
+        finally:
+            self._file.close()
+            self._closed = True
+
+
+class EventMarkerWriter:
+    """Write consented operator annotations to a separate exclusive CSV sidecar."""
+
+    def __init__(self, path: str | Path, *, consent_confirmed: bool) -> None:
+        if consent_confirmed is not True:
+            raise PermissionError("explicit participant consent is required for event markers")
+        self.path = Path(path).expanduser()
+        if self.path.suffix.casefold() != ".csv":
+            raise ValueError("event marker sidecars must use a .csv destination")
+        self._file = _open_exclusive_csv(self.path)
+        self._writer = csv.writer(self._file, lineterminator="\n")
+        self._closed = False
+        try:
+            self._writer.writerow(("timestamp", "label"))
+            self._file.flush()
+        except Exception:
+            self._file.close()
+            self._closed = True
+            raise
+
+    def write_marker(self, timestamp: float, label: str) -> None:
+        if self._closed:
+            raise ValueError("event marker sidecar is already closed")
+        if isinstance(timestamp, bool):
+            raise ValueError("event marker timestamp must be finite")
+        try:
+            numeric_timestamp = float(timestamp)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError("event marker timestamp must be finite") from error
+        normalized_label = " ".join(label.split()) if isinstance(label, str) else ""
+        if not math.isfinite(numeric_timestamp):
+            raise ValueError("event marker timestamp must be finite")
+        if (
+            not normalized_label
+            or len(normalized_label) > 120
+            or "\x00" in normalized_label
+        ):
+            raise ValueError("event marker label must contain 1 to 120 non-NUL characters")
+        self._writer.writerow((numeric_timestamp, normalized_label))
+        self._file.flush()
+
+    def close(self) -> None:
         if self._closed:
             return
         try:
