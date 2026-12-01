@@ -20,6 +20,7 @@ import typer
 
 app = typer.Typer(help="Team 6's modular EEG interface")
 DEV_ERROR_LOG_NAME = "dev-errors.log"
+PICO_PARK_PACKAGE_NAME = "mindgames-pico-park"
 _ACTIVE_DEV_ERROR_LOG: ContextVar[Path | None] = ContextVar("mindgames_dev_error_log", default=None)
 _DEV_FAILURE_RECORDED: ContextVar[bool] = ContextVar(
     "mindgames_dev_failure_recorded",
@@ -401,11 +402,29 @@ def _find_rust_manifests(source_root: Path) -> list[Path]:
     return sorted(manifests)
 
 
+def _find_pico_park_manifest(manifests: list[Path]) -> Path | None:
+    for manifest in manifests:
+        try:
+            with manifest.open("rb") as stream:
+                package = tomllib.load(stream).get("package", {})
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        if isinstance(package, dict) and package.get("name") == PICO_PARK_PACKAGE_NAME:
+            return manifest
+    return None
+
+
 def _build_rust_games(source_root: Path, *, release: bool) -> None:
     manifests = _find_rust_manifests(source_root)
-    if not manifests:
-        typer.echo(f"No Rust mini-game Cargo manifests found under {source_root.parent}.")
-        return
+    pico_park_manifest = _find_pico_park_manifest(manifests)
+    if pico_park_manifest is None:
+        _echo_dev_error(
+            f"Required Cargo package {PICO_PARK_PACKAGE_NAME!r} was not found under "
+            f"{source_root.parent}; cannot build and install Pico Park.",
+            source_root,
+        )
+        raise typer.Exit(code=1)
+
     cargo = shutil.which("cargo")
     if cargo is None:
         _echo_dev_error(
@@ -426,6 +445,23 @@ def _build_rust_games(source_root: Path, *, release: bool) -> None:
         # Cargo keeps dev and release artifacts in separate target subdirectories;
         # never clean them so unchanged builds remain cached across mode switches.
         _run_command(arguments, manifest.parent)
+
+    typer.echo(f"Installing Pico Park ({PICO_PARK_PACKAGE_NAME}) with Cargo's {profile} profile...")
+    _run_command(
+        [
+            cargo,
+            "install",
+            "--path",
+            str(pico_park_manifest.parent),
+            "--locked",
+            "--force",
+            "--profile",
+            profile,
+            "--bin",
+            PICO_PARK_PACKAGE_NAME,
+        ],
+        pico_park_manifest.parent,
+    )
 
 
 def _build_release_wheel() -> None:

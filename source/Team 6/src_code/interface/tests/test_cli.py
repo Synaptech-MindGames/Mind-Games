@@ -339,18 +339,24 @@ def test_finds_all_rust_manifests_but_skips_build_and_reference_directories(
     assert cli._find_rust_manifests(root) == sorted(manifests)
 
 
-def test_builds_every_rust_manifest_with_profile_specific_cargo_flags(
+def test_builds_every_rust_manifest_and_installs_pico_park_by_profile(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = _source_root(tmp_path / "source" / "Team 6" / "src_code" / "interface")
     manifests = [
         root.parent / "game_a" / "Cargo.toml",
-        root.parent / "game_b" / "Cargo.toml",
+        root.parent / "pico_park" / "Cargo.toml",
     ]
     for manifest in manifests:
         manifest.parent.mkdir(parents=True)
-        manifest.write_text('[package]\nname = "test-game"\n', encoding="utf-8")
+        package_name = (
+            cli.PICO_PARK_PACKAGE_NAME
+            if manifest.parent.name == "pico_park"
+            else "another-mini-game"
+        )
+        manifest.write_text(f'[package]\nname = "{package_name}"\n', encoding="utf-8")
+    pico_park_manifest = manifests[1]
     commands = []
     monkeypatch.setattr(
         cli.shutil,
@@ -392,7 +398,51 @@ def test_builds_every_rust_manifest_with_profile_specific_cargo_flags(
         )
         for manifest in manifests
     ]
-    assert commands == expected_debug + expected_release
+    expected_install = [
+        (
+            [
+                "/toolchain/cargo",
+                "install",
+                "--path",
+                str(pico_park_manifest.parent),
+                "--locked",
+                "--force",
+                "--profile",
+                profile,
+                "--bin",
+                cli.PICO_PARK_PACKAGE_NAME,
+            ],
+            pico_park_manifest.parent,
+        )
+        for profile in ("dev", "release")
+    ]
+    expected_commands = (
+        expected_debug + [expected_install[0]] + expected_release + [expected_install[1]]
+    )
+    assert commands == expected_commands
+
+
+def test_rust_workflow_fails_if_pico_park_manifest_is_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _source_root(tmp_path / "source" / "Team 6" / "src_code" / "interface")
+    other_manifest = root.parent / "another_game" / "Cargo.toml"
+    other_manifest.parent.mkdir(parents=True)
+    other_manifest.write_text('[package]\nname = "another-mini-game"\n', encoding="utf-8")
+    commands = []
+    monkeypatch.setattr(
+        cli.shutil,
+        "which",
+        lambda name: "/toolchain/cargo" if name == "cargo" else None,
+    )
+    monkeypatch.setattr(cli, "_run_command", lambda args, cwd: commands.append((args, cwd)))
+
+    with pytest.raises(cli.typer.Exit) as error:
+        cli._build_rust_games(root, release=False)
+
+    assert error.value.exit_code == 1
+    assert commands == []
 
 
 def test_help_lists_build_modes_and_regular_commands() -> None:
