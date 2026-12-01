@@ -169,6 +169,59 @@ def test_dev_mode_installs_editable_checkout_with_developer_tools(
     assert "mindgames run" in result.output
 
 
+def test_dev_mode_persists_failed_command_output_across_runs_and_build_clears_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _source_root(tmp_path / "checkout")
+    monkeypatch.setenv("MINDGAMES_SOURCE_ROOT", str(root))
+    monkeypatch.setattr(cli, "_ensure_pip", lambda _root: None)
+    run_command = cli._run_command
+
+    def fail_logged_step(path: Path) -> None:
+        run_command(
+            [
+                sys.executable,
+                "-c",
+                "import sys; print('simulated stdout context'); "
+                "print('simulated compiler failure', file=sys.stderr); sys.exit(17)",
+            ],
+            path,
+        )
+
+    monkeypatch.setattr(cli, "_run_safe_lint_fixer", fail_logged_step)
+
+    def route_dev_command(arguments: list[str], path: Path) -> None:
+        if "pip" not in arguments or "install" not in arguments:
+            fail_logged_step(path)
+
+    monkeypatch.setattr(cli, "_run_command", route_dev_command)
+
+    first = runner.invoke(cli.app, ["--dev"])
+    assert first.exit_code == 17
+    log_path = root / "logs" / "dev-errors.log"
+    first_log = log_path.read_text(encoding="utf-8")
+    assert "Exit code: 17" in first_log
+    assert "stdout:\nsimulated stdout context\n" in first_log
+    assert "stderr:\nsimulated compiler failure\n" in first_log
+    assert "simulated stdout context" in first.output
+    assert "simulated compiler failure" in first.output
+
+    second = runner.invoke(cli.app, ["--dev"])
+    assert second.exit_code == 17
+    repeated_log = log_path.read_text(encoding="utf-8")
+    assert repeated_log.count("Development error") == 2
+    assert repeated_log.count("stderr:\nsimulated compiler failure\n") == 2
+
+    def fail_release(_path: Path) -> None:
+        raise RuntimeError("release failure")
+
+    monkeypatch.setattr(cli, "_run_safe_lint_fixer", fail_release)
+    build = runner.invoke(cli.app, ["--build"])
+    assert build.exit_code != 0
+    assert log_path.read_text(encoding="utf-8") == ""
+
+
 def test_build_and_dev_modes_are_mutually_exclusive() -> None:
     result = runner.invoke(cli.app, ["--build", "--dev"])
 
