@@ -8,6 +8,7 @@ from typing import Any
 
 from PySide6.QtCore import Property, QObject, QProcess, QProcessEnvironment, QTimer, Signal, Slot
 
+from .actions import ActionDecision
 from .game_host import GameHost
 from .games.registry import GameDefinition, load_game_registry
 from .models import EegSnapshot
@@ -113,6 +114,11 @@ class GameLauncher(QObject):
             return
         if self.running:
             self._host.send_message(snapshot.to_game_message())
+
+    @Slot(object)
+    def publish_action(self, decision: ActionDecision) -> None:
+        if self.running:
+            self._host.send_message(decision.to_game_message())
 
     @Slot()
     def stop(self) -> None:

@@ -44,14 +44,22 @@ def test_game_host_authenticates_loopback_client_and_sends_messages() -> None:
     try:
         client.sendall(encode_frame({"version": 1, "type": "hello", "token": token}))
         assert connected.wait(2)
-        outgoing = {"version": 1, "type": "eeg_snapshot", "channels": [0.5]}
-        assert host.send_message(outgoing)
+        outgoing = [
+            {"version": 1, "type": "eeg_snapshot", "channels": [0.5]},
+            {
+                "version": 1,
+                "type": "task_action",
+                "task": "mindball",
+                "action": "noop",
+                "status": "abstained",
+            },
+        ]
+        assert all(host.send_message(message) for message in outgoing)
         decoder = FrameDecoder()
-        while True:
-            messages = decoder.feed(client.recv(4096))
-            if messages:
-                assert messages == [outgoing]
-                break
+        received_frames = []
+        while len(received_frames) < len(outgoing):
+            received_frames.extend(decoder.feed(client.recv(4096)))
+        assert received_frames == outgoing
     finally:
         client.close()
         host.stop()

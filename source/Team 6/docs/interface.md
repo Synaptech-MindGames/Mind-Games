@@ -67,6 +67,12 @@ Expose interchangeable classifiers through a common task-specific interface, wit
 
 Automatically select among candidates per task using held-out task-specific performance, calibrated confidence, latency, and resource cost; do not hardcode a universal winner. Emit an action only when signal quality and its validated task confidence threshold pass; otherwise abstain, use the game's neutral/no-op fallback, and record the suppression. Choose CPU or GPU per candidate from measured end-to-end benefit, retaining CPU execution where GPU offers no benefit.
 
+#### Current prototype boundary
+
+The interface now has a `TaskActionPipeline` contract: a per-task definition selects from the currently available normalized band powers and their variation, and an injected classifier must provide held-out group-split accuracy, inference latency, and memory evidence within that task's own limits. Runtime inference latency and confidence are gated too. Poor/unverified quality, absent or mismatched models/features, invalid predictions, or low confidence become a `noop`/abstained version-1 `task_action` message, forwarded by the game launcher. The gate runs outside the UI thread.
+
+This is infrastructure, not a validated EEG controller: the shipped app configures no task or classifier, and current acquisition sources do not mark electrode quality as usable, so no interpreted actions are emitted. No model training, candidate benchmarking/selection, broader feature families, or automatic channel-quality assessment is implemented. Test classifiers exercise the API and transport only; their results do not validate EEG control. Real task labels, held-out participant/session evaluation, and live-headset quality checks remain necessary before enabling a gameplay model.
+
 ### Neural and physical input paths
 
 Keep neural EEG and physical inputs as separate, timestamped paths. The neural path processes BrainFlow EEG through channel-quality flags, selected artifact correction, feature extraction, and neural classification. The physical-input path uses dedicated movement/ocular/facial sensors or explicitly designated raw/auxiliary channels and event markers with its own detectors; it does not pass through neural filters or classifiers. Correlate paths for evaluation and combine them only at the game-output boundary with their source labels. An EEG movement artifact alone is not evidence of a neural class or a validated physical command.
