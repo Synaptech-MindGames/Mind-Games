@@ -38,7 +38,7 @@ ApplicationWindow {
                 }
             }
             Label {
-                text: "PYTHON · PySide6 · LSL"
+                text: "PYTHON · PySide6 · BrainFlow / LSL"
                 color: accentColor
                 font.pixelSize: 12
                 font.bold: true
@@ -50,31 +50,59 @@ ApplicationWindow {
             implicitHeight: controls.implicitHeight + 26
             radius: 12
             color: panelColor
-            RowLayout {
+            ColumnLayout {
                 id: controls
                 anchors.fill: parent
                 anchors.margins: 13
                 spacing: 10
-                TextField {
-                    id: lslName
+                RowLayout {
                     Layout.fillWidth: true
-                    placeholderText: "Optional exact LSL EEG stream name"
-                    color: "#f4f7fb"
-                    placeholderTextColor: mutedColor
-                    background: Rectangle { color: "#10151d"; radius: 7; border.color: "#344252" }
-                    onAccepted: eeg.connectLsl(text)
+                    spacing: 10
+                    TextField {
+                        id: lslName
+                        Layout.fillWidth: true
+                        placeholderText: "Optional exact LSL EEG stream name"
+                        color: "#f4f7fb"
+                        placeholderTextColor: mutedColor
+                        background: Rectangle { color: "#10151d"; radius: 7; border.color: "#344252" }
+                        onAccepted: eeg.connectLsl(text)
+                    }
+                    Button {
+                        text: "Connect LSL"
+                        onClicked: eeg.connectLsl(lslName.text)
+                    }
+                    Button {
+                        text: "Replay CSV"
+                        onClicked: eeg.openReplay()
+                    }
+                    Button {
+                        text: "Stop EEG"
+                        onClicked: eeg.stop()
+                    }
                 }
-                Button {
-                    text: "Connect LSL"
-                    onClicked: eeg.connectLsl(lslName.text)
-                }
-                Button {
-                    text: "Replay CSV"
-                    onClicked: eeg.openReplay()
-                }
-                Button {
-                    text: "Stop EEG"
-                    onClicked: eeg.stop()
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    TextField {
+                        id: brainFlowBoardId
+                        Layout.preferredWidth: 190
+                        placeholderText: "BrainFlow board ID (-1 = synthetic)"
+                        color: "#f4f7fb"
+                        placeholderTextColor: mutedColor
+                        background: Rectangle { color: "#10151d"; radius: 7; border.color: "#344252" }
+                    }
+                    TextField {
+                        id: brainFlowSerialPort
+                        Layout.fillWidth: true
+                        placeholderText: "Optional serial port (e.g. COM3)"
+                        color: "#f4f7fb"
+                        placeholderTextColor: mutedColor
+                        background: Rectangle { color: "#10151d"; radius: 7; border.color: "#344252" }
+                    }
+                    Button {
+                        text: "Connect BrainFlow"
+                        onClicked: eeg.connectBrainFlow(brainFlowBoardId.text, brainFlowSerialPort.text)
+                    }
                 }
             }
         }

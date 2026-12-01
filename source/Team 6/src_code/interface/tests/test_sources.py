@@ -7,7 +7,12 @@ from types import ModuleType
 import numpy as np
 import pytest
 
-from mindgames_interface.sources import CsvReplaySource, EegSourceError, LslEegSource
+from mindgames_interface.sources import (
+    BrainFlowEegSource,
+    CsvReplaySource,
+    EegSourceError,
+    LslEegSource,
+)
 
 
 def _write_recording(path, rows) -> None:
@@ -15,6 +20,60 @@ def _write_recording(path, rows) -> None:
         writer = csv.writer(output)
         writer.writerow([""] + list(range(16)))
         writer.writerows(rows)
+
+
+def _install_fake_brainflow(monkeypatch, board_data):
+    state = {"data": np.asarray(board_data, dtype=float)}
+
+    class FakeInputParams:
+        serial_port = ""
+
+    class FakeBoardShim:
+        def __init__(self, board_id, params):
+            state["board_id"] = board_id
+            state["serial_port"] = params.serial_port
+
+        @staticmethod
+        def get_sampling_rate(_board_id):
+            return 250
+
+        @staticmethod
+        def get_eeg_channels(_board_id):
+            return [1, 2]
+
+        @staticmethod
+        def get_timestamp_channel(_board_id):
+            return 3
+
+        def prepare_session(self):
+            state["prepared"] = True
+
+        def start_stream(self, buffer_samples):
+            state["buffer_samples"] = buffer_samples
+            state["streaming"] = True
+
+        def get_board_data_count(self):
+            return state["data"].shape[1]
+
+        def get_board_data(self):
+            return state["data"].copy()
+
+        def stop_stream(self):
+            state["streaming"] = False
+            state["stopped"] = True
+
+        def release_session(self):
+            state["prepared"] = False
+            state["released"] = True
+
+    package = ModuleType("brainflow")
+    package.__path__ = []
+    shim = ModuleType("brainflow.board_shim")
+    shim.BrainFlowInputParams = FakeInputParams
+    shim.BoardShim = FakeBoardShim
+    monkeypatch.setitem(sys.modules, "brainflow", package)
+    monkeypatch.setitem(sys.modules, "brainflow.board_shim", shim)
+    return state
 
 
 def test_csv_replay_reads_sample_index_and_sixteen_channels(tmp_path) -> None:
@@ -134,3 +193,42 @@ def test_lsl_source_rejects_ambiguous_streams(monkeypatch) -> None:
 
     with pytest.raises(EegSourceError, match="Multiple LSL EEG streams"):
         LslEegSource().connect()
+
+
+def test_brainflow_source_maps_eeg_rows_and_releases_board(monkeypatch) -> None:
+    board_data = np.array(
+        [
+            [10.0, 11.0],
+            [1.1, 1.2],
+            [2.1, 2.2],
+            [50.0, 50.004],
+        ]
+    )
+    state = _install_fake_brainflow(monkeypatch, board_data)
+    source = BrainFlowEegSource(42, serial_port=" COM3 ")
+
+    metadata = source.connect()
+    samples, timestamps = source.read_chunk()
+    source.close()
+
+    assert metadata.name == "BrainFlow board 42"
+    assert metadata.sample_rate == 250
+    assert metadata.channel_count == 2
+    assert samples.tolist() == [[1.1, 2.1], [1.2, 2.2]]
+    assert timestamps.tolist() == [50.0, 50.004]
+    assert state["serial_port"] == "COM3"
+    assert state["buffer_samples"] == 4096
+    assert state["stopped"] is True
+    assert state["released"] is True
+
+
+def test_brainflow_source_returns_empty_chunk_when_board_has_no_data(monkeypatch) -> None:
+    _install_fake_brainflow(monkeypatch, np.empty((4, 0)))
+    source = BrainFlowEegSource(42, poll_interval=0)
+    source.connect()
+
+    samples, timestamps = source.read_chunk()
+    source.close()
+
+    assert samples.shape == (0, 2)
+    assert timestamps.shape == (0,)

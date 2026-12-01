@@ -4,7 +4,7 @@ A Python 3.13 prototype for the interface proposed in `../../docs/interface.md`.
 
 ## Selected acquisition architecture
 
-The hardware path will use BrainFlow as an embedded, replaceable backend. The interface owns headset connection management, data acquisition, multi-headset management, and reconnection. Prefer wireless USB dongles over the Wi-Fi Shield. LSL is optional for external or network EEG streams. Four-headset compatibility and performance require hardware validation. The prototype currently supports only one live LSL stream; direct BrainFlow acquisition, centralized classification, consent-based raw recording, action outputs, and continuous calibration are planned, not implemented.
+The hardware path uses BrainFlow as an embedded, replaceable backend. The interface owns headset connection management and acquisition; prefer wireless USB dongles over the Wi-Fi Shield. LSL is optional for external or network EEG streams. The prototype supports one configured BrainFlow board, one LSL stream, or CSV replay at a time. Centralized classification, consent-based raw recording, interpreted action outputs, continuous calibration, and multi-headset support remain planned; four-headset compatibility and performance require hardware validation.
 
 ## Set up
 
@@ -22,6 +22,8 @@ Run the interface with `mindgames-interface run` (or `python -m mindgames_interf
 ## Try it without a headset
 
 Choose **Replay CSV** and select `../S1R1I1_1.csv`. The replay reader accepts a header followed by either 16 channel columns or a sample-index column plus 16 channels. It plays at the file's configured sample rate (125 Hz by default). This is a transport/UI smoke test, not a validation of a focus classifier.
+
+To exercise BrainFlow without a headset, enter board ID `-1` and select **Connect BrainFlow**; this uses BrainFlow's Synthetic Board and does not represent real EEG. For hardware, enter the board ID listed by BrainFlow and its optional serial port. Device-specific connection parameters must match that board's BrainFlow configuration.
 
 For the current prototype's LSL input, publish a Lab Streaming Layer stream with content type `EEG`. The interface connects automatically if exactly one EEG stream is present. If several are visible, enter the exact stream name first. LSL clock synchronization is applied to timestamps; an irregular/unspecified sample rate is displayed but is not used for frequency features.
 
@@ -48,4 +50,4 @@ ruff check .
 pytest
 ```
 
-The tests use replay/synthetic data and do not need an EEG headset. Live LSL validation of the current prototype still requires an LSL EEG outlet. Direct BrainFlow hardware acquisition and four-headset compatibility/performance require hardware validation.
+The tests use replay/synthetic data and do not need an EEG headset. Live LSL validation still requires an LSL EEG outlet. BrainFlow Synthetic Board validates the software path only; a physical headset and four-headset compatibility/performance require separate hardware validation.

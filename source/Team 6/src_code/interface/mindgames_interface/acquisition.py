@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QFileDialog
 from .models import EegSnapshot, StreamMetadata
 from .processing import EegProcessor
 from .session_store import SessionStore
-from .sources import CsvReplaySource, EegSource, LslEegSource
+from .sources import BrainFlowEegSource, CsvReplaySource, EegSource, LslEegSource
 
 
 class AcquisitionWorker(QThread):
@@ -74,7 +74,7 @@ class EegController(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._worker: AcquisitionWorker | None = None
-        self._status = "Choose a CSV replay or connect to an LSL EEG stream"
+        self._status = "Choose a CSV replay or connect to a BrainFlow board or LSL EEG stream"
         self._source_name = "—"
         self._sample_rate: int | None = None
         self._channel_count = 0
@@ -141,6 +141,17 @@ class EegController(QObject):
     @Slot(str)
     def connectLsl(self, stream_name: str = "") -> None:
         self._start_source(lambda: LslEegSource(stream_name))
+
+    @Slot(str, str)
+    def connectBrainFlow(self, board_id: str, serial_port: str = "") -> None:
+        try:
+            parsed_board_id = int(board_id.strip())
+        except (AttributeError, ValueError):
+            self._set_status("Enter a valid BrainFlow board ID")
+            return
+        self._start_source(
+            lambda: BrainFlowEegSource(parsed_board_id, serial_port=serial_port)
+        )
 
     @Slot()
     def openReplay(self) -> None:

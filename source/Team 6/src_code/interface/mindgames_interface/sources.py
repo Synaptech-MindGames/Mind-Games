@@ -201,3 +201,145 @@ class LslEegSource:
         if self._inlet is not None:
             self._inlet.close_stream()
         self._inlet = None
+
+
+class BrainFlowEegSource:
+    """Read one configured BrainFlow EEG board without coupling it to the UI."""
+
+    pace_replay = False
+
+    def __init__(
+        self,
+        board_id: int,
+        *,
+        serial_port: str = "",
+        poll_interval: float = 0.01,
+    ) -> None:
+        if isinstance(board_id, bool) or not isinstance(board_id, int):
+            raise ValueError("board_id must be an integer")
+        if not math.isfinite(poll_interval) or poll_interval < 0:
+            raise ValueError("poll_interval must be a finite non-negative number")
+        self.board_id = board_id
+        self.serial_port = serial_port.strip()
+        self.poll_interval = poll_interval
+        self.metadata = StreamMetadata(f"BrainFlow board {board_id}", None, 0)
+        self._board = None
+        self._eeg_channels: tuple[int, ...] = ()
+        self._timestamp_channel: int | None = None
+        self._sample_rate = 0
+        self._prepared = False
+        self._streaming = False
+
+    def connect(self) -> StreamMetadata:
+        if self._board is not None:
+            raise EegSourceError("BrainFlow source is already connected")
+        try:
+            from brainflow.board_shim import BoardShim, BrainFlowInputParams
+        except ImportError as error:
+            raise EegSourceError(
+                "brainflow is missing; install the interface dependencies"
+            ) from error
+
+        try:
+            sample_rate = int(BoardShim.get_sampling_rate(self.board_id))
+            eeg_channels = tuple(
+                int(channel) for channel in BoardShim.get_eeg_channels(self.board_id)
+            )
+            if sample_rate <= 0:
+                raise EegSourceError("BrainFlow board reports an invalid sample rate")
+            if (
+                not eeg_channels
+                or min(eeg_channels) < 0
+                or len(set(eeg_channels)) != len(eeg_channels)
+            ):
+                raise EegSourceError("BrainFlow board reports invalid EEG channel indices")
+
+            try:
+                timestamp_channel = int(BoardShim.get_timestamp_channel(self.board_id))
+            except Exception:
+                timestamp_channel = -1
+
+            params = BrainFlowInputParams()
+            params.serial_port = self.serial_port
+            board = BoardShim(self.board_id, params)
+            self._board = board
+            board.prepare_session()
+            self._prepared = True
+            board.start_stream(max(sample_rate * 10, 4096))
+            self._streaming = True
+
+            self._eeg_channels = eeg_channels
+            self._timestamp_channel = timestamp_channel if timestamp_channel >= 0 else None
+            self._sample_rate = sample_rate
+            self.metadata = StreamMetadata(
+                f"BrainFlow board {self.board_id}", sample_rate, len(eeg_channels)
+            )
+            return self.metadata
+        except EegSourceError:
+            self._close_after_connect_error()
+            raise
+        except Exception as error:
+            self._close_after_connect_error()
+            raise EegSourceError(
+                f"Could not start BrainFlow board {self.board_id}: {error}"
+            ) from error
+
+    def _close_after_connect_error(self) -> None:
+        try:
+            self.close()
+        except EegSourceError:
+            pass
+
+    def read_chunk(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        if self._board is None or not self._streaming:
+            raise EegSourceError("connect() must be called before read_chunk()")
+
+        empty = np.empty((0, self.metadata.channel_count), dtype=np.float64)
+        try:
+            if self._board.get_board_data_count() <= 0:
+                if self.poll_interval:
+                    time.sleep(self.poll_interval)
+                return empty, np.empty((0,), dtype=np.float64)
+            board_data = np.asarray(self._board.get_board_data(), dtype=np.float64)
+            if board_data.ndim != 2:
+                raise EegSourceError("BrainFlow returned data with an invalid shape")
+            if board_data.shape[1] == 0:
+                return empty, np.empty((0,), dtype=np.float64)
+            if max(self._eeg_channels) >= board_data.shape[0]:
+                raise EegSourceError("BrainFlow data is missing a configured EEG channel")
+
+            samples = np.ascontiguousarray(board_data[list(self._eeg_channels), :].T)
+            if (
+                self._timestamp_channel is not None
+                and self._timestamp_channel < board_data.shape[0]
+            ):
+                timestamps = board_data[self._timestamp_channel, :].copy()
+            else:
+                end = time.monotonic()
+                timestamps = end - np.arange(samples.shape[0] - 1, -1, -1) / self._sample_rate
+            return samples, np.asarray(timestamps, dtype=np.float64)
+        except EegSourceError:
+            raise
+        except Exception as error:
+            raise EegSourceError(f"Could not read BrainFlow board data: {error}") from error
+
+    def close(self) -> None:
+        board = self._board
+        if board is None:
+            return
+        errors: list[str] = []
+        if self._streaming:
+            try:
+                board.stop_stream()
+            except Exception as error:
+                errors.append(f"stop stream: {error}")
+            self._streaming = False
+        if self._prepared:
+            try:
+                board.release_session()
+            except Exception as error:
+                errors.append(f"release session: {error}")
+            self._prepared = False
+        self._board = None
+        if errors:
+            raise EegSourceError("Could not close BrainFlow board (" + "; ".join(errors) + ")")
