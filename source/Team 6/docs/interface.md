@@ -53,10 +53,11 @@ The interface owns the full signal pipeline: acquisition, preprocessing and feat
 #### Task-specific feature extraction
 
 Keep feature extraction modular and centralized in the interface. Use BrainFlow, NumPy, and SciPy for the live signal path; MNE-Python for offline epoching, advanced analysis, and validation; pyRiemann for covariance features; PyWavelets for wavelet features; Scikit-learn for traditional feature pipelines; and PyTorch with Braindecode for learned neural features. Candidate feature families are:
-- Spectral — absolute and relative band power, PSD, band ratios, spectral entropy, and cross-channel coherence.
+
+- Spectral — absolute and relative band power, power spectral density (PSD), band ratios, spectral entropy, and cross-channel coherence.
 - Time-domain — amplitude, peak detection, RMS, waveform length, and Hjorth parameters.
-- Spatial/time-frequency — CSP, FBCSP, Riemannian covariance, and wavelets.
-- Event-/paradigm-based and learned — ERP, CCA, and learned neural features.
+- Spatial/time-frequency — common spatial patterns (CSP), filter-bank CSP (FBCSP), Riemannian covariance, and wavelets.
+- Event-/paradigm-based and learned — event-related potentials (ERP), canonical correlation analysis (CCA), and learned neural features.
 
 Each task specifies candidate electrodes, frequency ranges, processing-window lengths/overlap, and feature combinations. Automatically benchmark and select these per task using held-out accuracy, end-to-end latency, and resource usage; use MOABB where the dataset/paradigm matches, then validate with consented, task-labeled recordings and subject/session-separated splits. Compute only features required by the active task and reuse shared windows, filtered signals, spectra, or covariance calculations when their inputs and parameters match; do not recompute them in games.
 
