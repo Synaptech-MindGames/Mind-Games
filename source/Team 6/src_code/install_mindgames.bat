@@ -1,5 +1,4 @@
 @echo off
-setlocal EnableExtensions
 
 for %%I in ("%~dp0interface") do set "INTERFACE_DIR=%%~fI"
 if not exist "%INTERFACE_DIR%\pyproject.toml" (
@@ -52,22 +51,29 @@ if not defined PIPX_BIN_DIR (
     exit /b 1
 )
 
-rem ensurepath updates the persistent user PATH; prepend it here for immediate use.
+rem ensurepath updates the persistent user PATH; refresh this CMD session now.
 set "PATH=%PIPX_BIN_DIR%;%PATH%"
 set "MINDGAMES_SOURCE_ROOT=%INTERFACE_DIR%"
-cd /d "%INTERFACE_DIR%"
-if errorlevel 1 (
-    echo Could not open the Team 6 interface checkout. 1>&2
-    exit /b 1
-)
-
 where mindgames >nul 2>&1
 if errorlevel 1 (
     echo mindgames was installed, but its executable is not available in PATH: %PIPX_BIN_DIR% 1>&2
     exit /b 1
 )
 
-mindgames --build
-if errorlevel 1 exit /b %errorlevel%
-echo mindgames wheel built successfully.
-exit /b 0
+pushd "%INTERFACE_DIR%"
+if errorlevel 1 (
+    echo Could not open the Team 6 interface checkout. 1>&2
+    exit /b 1
+)
+
+call mindgames --build
+set "BUILD_RESULT=%ERRORLEVEL%"
+popd
+if not "%BUILD_RESULT%"=="0" (
+    echo mindgames --build failed with exit code %BUILD_RESULT%. 1>&2
+) else (
+    echo mindgames wheel built successfully.
+)
+echo PATH refreshed for this CMD session and saved for future terminals.
+if defined PSModulePath echo PowerShell cannot inherit a batch PATH change; use the dot-sourced . .\install_mindgames.ps1 instead.
+exit /b %BUILD_RESULT%

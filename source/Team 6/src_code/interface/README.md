@@ -27,11 +27,30 @@ python -m pipx ensurepath  # run once; reopen the terminal if PATH changed
 python -m pipx install --editable ".[dev]"
 ```
 
-For one-step setup from `source/Team 6/src_code`, run `install_mindgames.bat` on Windows or `./install_mindgames.sh` on macOS. Each script installs the interface with pipx, adds pipx's app directory to the user `PATH`, and runs `mindgames --build`. Python 3.13 is required; reopen terminals after setup if you want the updated `PATH` in them.
+For one-step setup from `source/Team 6/src_code`, use the invocation for your shell:
+
+```powershell
+# PowerShell: dot-source to refresh this active session's PATH
+. .\install_mindgames.ps1
+# Or refresh PATH after installation without reinstalling:
+. .\install_mindgames.ps1 -RefreshPathOnly
+```
+
+```bat
+:: CMD (run in the same cmd.exe session to keep its PATH refreshed)
+install_mindgames.bat
+```
+
+```sh
+# macOS Bash/Zsh: source from src_code to refresh this active shell
+source ./install_mindgames.sh
+```
+
+Each installer uses pipx, adds pipx's app directory to the persistent user `PATH`, and runs `mindgames --build`. Python 3.13 is required. A child `.bat` cannot change its parent PowerShell process environment, so use the dot-sourced `.ps1` wrapper in PowerShell. Running the `.sh` as a child updates the persistent shell configuration, but sourcing it is required to update the current shell immediately.
 
 The `mindgames` console command (also available as `mindgames-interface`) is installed into the active environment's scripts directory; activate the virtual environment before using it. The `pipx` setup above places it on your user `PATH`. A bare `mindgames` launches the interface; `mindgames run` is explicit, and `mindgames doctor` checks Python dependencies and discovers LSL EEG streams.
 
-`mindgames --build` builds a release wheel into `dist/` from the detected source checkout. `mindgames --dev` installs the checkout editable with developer tools into the command's Python environment; it does not launch the UI. Both modes can locate the checkout from the current directory or `MINDGAMES_SOURCE_ROOT`. After the development install, use `mindgames run` to launch the interface.
+`mindgames --build` builds a release wheel into `dist/` from the detected source checkout. `mindgames --dev` installs the checkout editable with developer tools into the command's Python environment; it does not launch the UI. Both modes can locate the checkout from the current directory or `MINDGAMES_SOURCE_ROOT`. If pip is missing inside a virtual environment (including a pipx environment), either mode restores the bundled pip using `ensurepip`; it does not bootstrap pip into a system Python. After the development install, use `mindgames run` to launch the interface.
 
 ## Try it without a headset
 
