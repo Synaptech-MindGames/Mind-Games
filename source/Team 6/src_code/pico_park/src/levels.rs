@@ -19,6 +19,7 @@ pub struct LevelDefinition {
     pub spawn_points: &'static [Vec2],
     pub platforms: &'static [PlatformDefinition],
     pub hazards: &'static [HazardDefinition],
+    pub blink_gravity: bool,
     pub key: Vec2,
     pub goal: Vec2,
 }
@@ -63,6 +64,13 @@ const SWITCHBACK_PLATFORMS: [PlatformDefinition; 5] = [
     platform(100.0, -75.0, 120.0, 18.0),
     platform(270.0, -135.0, 150.0, 18.0),
 ];
+const BLINK_GRAVITY_PLATFORMS: [PlatformDefinition; 5] = [
+    platform(0.0, -225.0, 1000.0, 40.0),
+    platform(0.0, 245.0, 1000.0, 40.0),
+    platform(-260.0, -60.0, 180.0, 18.0),
+    platform(0.0, 80.0, 170.0, 18.0),
+    platform(260.0, -60.0, 180.0, 18.0),
+];
 const NO_HAZARDS: [HazardDefinition; 0] = [];
 const SWITCHBACK_HAZARDS: [HazardDefinition; 1] = [HazardDefinition {
     center: Vec2::new(0.0, -194.0),
@@ -83,6 +91,7 @@ pub const LEVELS: &[LevelDefinition] = &[
         spawn_points: &FIRST_SPAWNS,
         platforms: &FIRST_PLATFORMS,
         hazards: &NO_HAZARDS,
+        blink_gravity: false,
         key: Vec2::new(-40.0, 10.0),
         goal: Vec2::new(420.0, -155.0),
     },
@@ -92,6 +101,7 @@ pub const LEVELS: &[LevelDefinition] = &[
         spawn_points: &LEFT_SPAWNS,
         platforms: &TANDEM_PLATFORMS,
         hazards: &NO_HAZARDS,
+        blink_gravity: false,
         key: Vec2::new(0.0, -22.0),
         goal: Vec2::new(420.0, -155.0),
     },
@@ -101,7 +111,18 @@ pub const LEVELS: &[LevelDefinition] = &[
         spawn_points: &LEFT_SPAWNS,
         platforms: &SWITCHBACK_PLATFORMS,
         hazards: &SWITCHBACK_HAZARDS,
+        blink_gravity: false,
         key: Vec2::new(100.0, -38.0),
+        goal: Vec2::new(420.0, -155.0),
+    },
+    LevelDefinition {
+        name: "Blink Reversal",
+        hint: "In connected BCI mode, each accepted jump/blink task action flips gravity; otherwise the switch is locked.",
+        spawn_points: &LEFT_SPAWNS,
+        platforms: &BLINK_GRAVITY_PLATFORMS,
+        hazards: &NO_HAZARDS,
+        blink_gravity: true,
+        key: Vec2::new(0.0, 202.0),
         goal: Vec2::new(420.0, -155.0),
     },
 ];
@@ -172,7 +193,7 @@ mod tests {
 
     #[test]
     fn every_authored_level_has_valid_geometry_and_four_spawns() {
-        assert_eq!(LEVELS.len(), 3);
+        assert_eq!(LEVELS.len(), 4);
         for level in LEVELS {
             assert_eq!(level.validate(), Ok(()), "invalid level: {}", level.name);
             assert_eq!(level.spawn_points.len(), 4);
@@ -183,8 +204,11 @@ mod tests {
     fn levels_have_distinct_layouts_and_objectives() {
         assert_ne!(LEVELS[0].platforms, LEVELS[1].platforms);
         assert_ne!(LEVELS[1].platforms, LEVELS[2].platforms);
+        assert_ne!(LEVELS[2].platforms, LEVELS[3].platforms);
         assert_eq!(LEVELS[2].hazards.len(), 1);
         assert!(LEVELS[0].hint.contains("key"));
+        assert!(LEVELS[3].blink_gravity);
+        assert!(LEVELS[..3].iter().all(|level| !level.blink_gravity));
     }
 
     #[test]

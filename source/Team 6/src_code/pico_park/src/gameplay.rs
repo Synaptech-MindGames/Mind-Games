@@ -4,6 +4,7 @@ pub const KEY_PICKUP_RADIUS: f32 = 38.0;
 pub const GOAL_RADIUS: f32 = 58.0;
 pub const PLAYER_MAX_SPEED: f32 = 240.0;
 pub const PLAYER_JUMP_SPEED: f32 = 455.0;
+pub const NORMAL_GRAVITY: Vec2 = Vec2::new(0.0, -900.0);
 const GROUND_ACCELERATION: f32 = 1_900.0;
 const AIR_ACCELERATION: f32 = 850.0;
 const GROUND_FRICTION: f32 = 2_100.0;
@@ -20,6 +21,15 @@ pub struct JumpAssistState {
     jump_is_held: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct PlatformerInput {
+    pub grounded: bool,
+    pub direction: i8,
+    pub jump_pressed: bool,
+    pub jump_held: bool,
+    pub gravity: Vec2,
+}
+
 /// Advance deterministic platformer input and jump assistance by one physics step.
 /// Gravity and collision response remain owned by Avian2D.
 pub fn advance_platformer_motor(
@@ -31,18 +41,45 @@ pub fn advance_platformer_motor(
     jump_held: bool,
     delta_seconds: f32,
 ) -> bool {
+    advance_platformer_motor_with_gravity(
+        velocity,
+        state,
+        PlatformerInput {
+            grounded,
+            direction,
+            jump_pressed,
+            jump_held,
+            gravity: NORMAL_GRAVITY,
+        },
+        delta_seconds,
+    )
+}
+
+/// Advance movement relative to the active gravity direction.
+pub fn advance_platformer_motor_with_gravity(
+    velocity: &mut Vec2,
+    state: &mut JumpAssistState,
+    input: PlatformerInput,
+    delta_seconds: f32,
+) -> bool {
     if !delta_seconds.is_finite() || delta_seconds <= 0.0 {
         return false;
     }
     let delta_seconds = delta_seconds.min(MAX_MOTOR_STEP_SECONDS);
-    let direction = direction.clamp(-1, 1);
+    let direction = input.direction.clamp(-1, 1);
+    let gravity_sign = if input.gravity.y.is_finite() && input.gravity.y != 0.0 {
+        input.gravity.y.signum()
+    } else {
+        -1.0
+    };
+    let against_gravity = velocity.y * gravity_sign < 0.0;
 
-    state.coyote_seconds = if grounded {
+    state.coyote_seconds = if input.grounded {
         COYOTE_SECONDS
     } else {
         (state.coyote_seconds - delta_seconds).max(0.0)
     };
-    state.jump_buffer_seconds = if jump_pressed {
+    state.jump_buffer_seconds = if input.jump_pressed {
         JUMP_BUFFER_SECONDS
     } else {
         (state.jump_buffer_seconds - delta_seconds).max(0.0)
@@ -50,20 +87,20 @@ pub fn advance_platformer_motor(
 
     let jumped = state.jump_buffer_seconds > 0.0 && state.coyote_seconds > 0.0;
     if jumped {
-        velocity.y = PLAYER_JUMP_SPEED;
+        velocity.y = -gravity_sign * PLAYER_JUMP_SPEED;
         state.jump_buffer_seconds = 0.0;
         state.coyote_seconds = 0.0;
         state.jump_is_held = true;
-    } else if state.jump_is_held && !jump_held && velocity.y > 0.0 {
+    } else if state.jump_is_held && !input.jump_held && against_gravity {
         velocity.y *= JUMP_CUT_MULTIPLIER;
         state.jump_is_held = false;
     }
-    if velocity.y <= 0.0 {
+    if velocity.y * gravity_sign >= 0.0 {
         state.jump_is_held = false;
     }
 
     let target_speed = f32::from(direction) * PLAYER_MAX_SPEED;
-    let (acceleration, friction) = if grounded {
+    let (acceleration, friction) = if input.grounded {
         (GROUND_ACCELERATION, GROUND_FRICTION)
     } else {
         (AIR_ACCELERATION, AIR_FRICTION)
@@ -244,6 +281,40 @@ mod tests {
             1.0 / 60.0,
         );
         assert_eq!(velocity.y, PLAYER_JUMP_SPEED * JUMP_CUT_MULTIPLIER);
+    }
+
+    #[test]
+    fn jump_assistance_reverses_with_gravity_and_keeps_variable_height() {
+        let mut velocity = Vec2::ZERO;
+        let mut state = JumpAssistState::default();
+        let gravity = Vec2::Y * 900.0;
+        assert!(advance_platformer_motor_with_gravity(
+            &mut velocity,
+            &mut state,
+            PlatformerInput {
+                grounded: true,
+                direction: 0,
+                jump_pressed: true,
+                jump_held: true,
+                gravity,
+            },
+            1.0 / 60.0,
+        ));
+        assert_eq!(velocity.y, -PLAYER_JUMP_SPEED);
+
+        advance_platformer_motor_with_gravity(
+            &mut velocity,
+            &mut state,
+            PlatformerInput {
+                grounded: false,
+                direction: 0,
+                jump_pressed: false,
+                jump_held: false,
+                gravity,
+            },
+            1.0 / 60.0,
+        );
+        assert_eq!(velocity.y, -PLAYER_JUMP_SPEED * JUMP_CUT_MULTIPLIER);
     }
 
     #[test]
