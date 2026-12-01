@@ -64,12 +64,13 @@ class AcquisitionWorker(QThread):
                         self.statusReady.emit("Replay finished")
                         break
                     continue
+                with self._task_lock:
+                    task = self._task_definition
+                    classifier = self._task_classifier
+                processor.set_task_feature_names(task.feature_names if task is not None else ())
                 snapshot = processor.consume(samples, timestamps)
                 if snapshot is not None:
                     self.snapshotReady.emit(snapshot)
-                    with self._task_lock:
-                        task = self._task_definition
-                        classifier = self._task_classifier
                     if task is not None:
                         try:
                             decision = self._task_action_pipeline.decide(

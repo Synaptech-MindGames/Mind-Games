@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import sleep
 
 import numpy as np
@@ -33,11 +33,14 @@ class StubClassifier:
         held_out_trials=60,
     )
     probabilities: Mapping[str, float] | None = None
+    expected_features: Mapping[str, float] = field(
+        default_factory=lambda: {"alpha": 0.6, "beta_variation": 0.1}
+    )
     calls: int = 0
 
     def predict_probabilities(self, features: Mapping[str, float]) -> Mapping[str, float]:
         self.calls += 1
-        assert features == {"alpha": 0.6, "beta_variation": 0.1}
+        assert features == self.expected_features
         return self.probabilities or {"left": 0.9, "right": 0.1}
 
 
@@ -53,7 +56,11 @@ def _task(feature_names: tuple[str, ...] = ("alpha", "beta_variation")) -> TaskD
     )
 
 
-def _snapshot(*, quality: str = "usable") -> EegSnapshot:
+def _snapshot(
+    *,
+    quality: str = "usable",
+    task_features: tuple[tuple[str, float], ...] = (),
+) -> EegSnapshot:
     return EegSnapshot(
         source_name="replay",
         timestamp=12.5,
@@ -64,6 +71,7 @@ def _snapshot(*, quality: str = "usable") -> EegSnapshot:
         band_powers=(("alpha", 0.6),),
         band_variation=(("beta", 0.1),),
         quality=quality,
+        task_features=task_features,
     )
 
 
@@ -95,6 +103,26 @@ def test_validated_task_features_emit_action_and_versioned_game_frame() -> None:
     ]
 
 
+def test_action_gate_uses_selected_channel_features() -> None:
+    feature_names = ("ch0.demeaned_rms", "ch1.hjorth_activity")
+    task = _task(feature_names)
+    classifier = StubClassifier(
+        feature_names=feature_names,
+        expected_features={
+            "ch0.demeaned_rms": 0.7,
+            "ch1.hjorth_activity": 1.2,
+        },
+    )
+    snapshot = _snapshot(
+        task_features=(("ch0.demeaned_rms", 0.7), ("ch1.hjorth_activity", 1.2))
+    )
+
+    decision = TaskActionPipeline().decide(snapshot, task, classifier)
+
+    assert decision.action == "left"
+    assert classifier.calls == 1
+
+
 def test_acquisition_worker_action_reaches_running_game(monkeypatch) -> None:
     class ReplaySource:
         pace_replay = False
@@ -118,6 +146,9 @@ def test_acquisition_worker_action_reaches_running_game(monkeypatch) -> None:
 
     class FixedProcessor:
         def __init__(self, *_args) -> None:
+            pass
+
+        def set_task_feature_names(self, _feature_names) -> None:
             pass
 
         def consume(self, _samples, _timestamps) -> EegSnapshot:
