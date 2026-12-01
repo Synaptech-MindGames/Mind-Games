@@ -45,19 +45,13 @@ git switch main
 git pull --ff-only origin main
 ```
 
-`--ff-only` stops safely if Git cannot update `main` without a merge; ask your subgroup for help rather than forcing it.
+`--ff-only` stops safely if Git cannot update `main` without a merge; ask your subgroup for help rather than forcing it. After updating `main`, return to the existing non-main branch you will use as the pull request's head before editing.
 
-### Create a branch
+### Choose a pull request head
 
-A branch keeps your task separate from `main`. Create one from the updated `main` before editing files:
+All changes intended for `main` must go through a pull request; do not commit task changes directly to `main`. A dedicated task branch is not required when a suitable writable non-main branch already exists. GitHub requires the pull request's head branch to differ from its base (`main`), so use an existing head branch. If none is available, ask the maintainer how to proceed rather than bypassing branch protections.
 
-```sh
-git switch -c phase1/short-task-name
-```
-
-Use a short name that describes your task and replace `phase1/short-task-name` in the commands below with your branch name. Do not make task changes directly on `main`.
-
-### Commit and push your branch
+### Commit and push
 
 A commit saves your selected changes locally. Review `git status`, then replace the example path with the file(s) you changed:
 
@@ -67,17 +61,15 @@ git add path/to/changed-file
 git commit -m "Describe the change"
 ```
 
-`git push` uploads your branch to GitHub; it does not merge the work into `main`. The first push sets the upstream branch:
+Push the current pull-request head branch to GitHub:
 
 ```sh
-git push --set-upstream origin phase1/short-task-name
+git push origin HEAD
 ```
-
-For later updates to the same branch, use `git push`.
 
 ### Pull requests for `main`
 
-Pushing a task branch does not require a PR. Open one only when you want the team to review and merge that branch into `main`. On GitHub, choose **Pull requests → New pull request**, set the base to `main` and the compare branch to your task branch, review the changes, then create the PR. Include what changed and which tests you ran. Push follow-up commits to the same branch to update the PR.
+Create a pull request for every change intended for `main`. Set the base to `main` and the compare branch to the existing PR head branch. Include a short summary, the issue number, checks run, and any limitations; inspect the diff before creating the PR. After creation, enable GitHub auto-merge (or accept/merge the PR as soon as all required checks pass and GitHub marks it mergeable). Do not wait for optional review, bypass required checks, or bypass branch protections. If auto-merge is unavailable, follow the repository's normal merge path as soon as the PR is mergeable. Push follow-up commits to the same head branch to update the PR.
 
 ## Testing
 
