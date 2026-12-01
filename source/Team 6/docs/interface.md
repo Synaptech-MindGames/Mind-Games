@@ -16,6 +16,7 @@ The interface will own headset connection management, data acquisition, multi-he
 - Graphical Framework - PySide6
 - UI - Qt Quick / QML
 - Real-time EEG processing - BrainFlow DataFilter + NumPy + SciPy (centralized in the interface)
+- Task-specific feature extraction - BrainFlow, NumPy, SciPy, MNE-Python, pyRiemann, and PyWavelets
 - Offline research/advanced analysis/algorithm validation - MNE-Python
 - Traditional EEG classification - Scikit-learn
 - Advanced EEG-specific models - PyTorch + Braindecode
@@ -42,14 +43,27 @@ Keep the custom PySide6/QML interface, modular game launcher, and TCP + MessageP
 - https://github.com/braindecode/braindecode
 - https://github.com/online-ml/river
 - https://github.com/NeuroTechX/moabb
+- https://github.com/pyRiemann/pyRiemann
+- https://github.com/PyWavelets/pywt
 
 ### EEG processing and game input
 
 The interface owns the full signal pipeline: acquisition, preprocessing and feature extraction, and classification. Use BrainFlow DataFilter for supported operations, NumPy for arrays and feature math, and SciPy for selected operations not already covered; apply each filter and feature stage once rather than repeating processing across libraries or games. Games can receive any combination of raw EEG samples, processed features, and interpreted actions over TCP + MessagePack; game processes consume these outputs rather than doing EEG processing or classification themselves. Interpreted actions come from the classifier; band power alone is not a focus label.
 
+#### Task-specific feature extraction
+
+Keep feature extraction modular and centralized in the interface. Use BrainFlow, NumPy, and SciPy for the live signal path; MNE-Python for offline epoching, advanced analysis, and validation; pyRiemann for covariance features; PyWavelets for wavelet features; Scikit-learn for traditional feature pipelines; and PyTorch with Braindecode for learned neural features. Candidate feature families are:
+
+- Spectral — absolute and relative band power, power spectral density (PSD), band ratios, spectral entropy, and cross-channel coherence.
+- Time-domain — amplitude, peak detection, RMS, waveform length, and Hjorth parameters.
+- Spatial/time-frequency — common spatial patterns (CSP), filter-bank CSP (FBCSP), Riemannian covariance, and wavelets.
+- Event-/paradigm-based and learned — event-related potentials (ERP), canonical correlation analysis (CCA), and learned neural features.
+
+Each task specifies candidate electrodes, frequency ranges, processing-window lengths/overlap, and feature combinations. Automatically benchmark and select these per task using held-out accuracy, end-to-end latency, and resource usage; use MOABB where the dataset/paradigm matches, then validate with consented, task-labeled recordings and subject/session-separated splits. Compute only features required by the active task and reuse shared windows, filtered signals, spectra, or covariance calculations when their inputs and parameters match; do not recompute them in games.
+
 Detect and track bad EEG channels automatically with rolling per-channel quality measures, retaining channel values and quality flags. Evaluate MNE-RT's `AdaptiveLMSFilter` only when a suitable artifact-reference channel is available and is not itself an intentional control; calibrate `ASRDenoiser` from automatically selected high-quality, low-artifact neutral windows; compare ASR with offline MNE-Python ICA and online MNE-RT `ORICA` using experimentally validated component selection. Adapt chunk processors to BrainFlow/NumPy/SciPy data without MNE-RT's LSL transport. For each consented replay, compare uncorrected data and one correction candidate at a time on matched clean and labeled-artifact windows. Measure artifact reduction, neural/intentional-control preservation, false suppression, latency, and compute; test LMS, ICA/ORICA, and ASR separately rather than stacking them by default.
 
-Expose interchangeable classifiers through a common task-specific interface, with a separate candidate pool for each detection task: Scikit-learn for traditional EEG classification, PyTorch with Braindecode for advanced EEG-specific models, and River for online adaptation when reliable labels are available. Use MOABB for standardized offline benchmarking, then validate candidates on consented, task-labeled recordings with subject/session-separated splits where appropriate.
+Expose interchangeable classifiers through a common task-specific interface, with a separate candidate pool for each detection task: Scikit-learn for traditional EEG classification, PyTorch with Braindecode for advanced EEG-specific models, and River for online adaptation when reliable labels are available. Use MOABB for standardized offline feature/classifier benchmarking where datasets and tasks match, then validate candidates on consented, task-labeled recordings with subject/session-separated splits where appropriate.
 
 Automatically select among candidates per task using held-out task-specific performance, calibrated confidence, latency, and resource cost; do not hardcode a universal winner. Emit an action only when signal quality and its validated task confidence threshold pass; otherwise abstain, use the game's neutral/no-op fallback, and record the suppression. Choose CPU or GPU per candidate from measured end-to-end benefit, retaining CPU execution where GPU offers no benefit.
 
