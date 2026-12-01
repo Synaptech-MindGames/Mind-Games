@@ -29,6 +29,7 @@ class TaskDefinition:
     minimum_validation_accuracy: float
     maximum_latency_ms: float
     maximum_peak_memory_bytes: int
+    minimum_held_out_groups: int = 3
 
     def __post_init__(self) -> None:
         if not isinstance(self.task_id, str) or not self.task_id.strip():
@@ -61,6 +62,12 @@ class TaskDefinition:
             or self.maximum_peak_memory_bytes <= 0
         ):
             raise ValueError("maximum_peak_memory_bytes must be a positive integer")
+        if (
+            isinstance(self.minimum_held_out_groups, bool)
+            or not isinstance(self.minimum_held_out_groups, int)
+            or self.minimum_held_out_groups < 2
+        ):
+            raise ValueError("minimum_held_out_groups must be an integer of at least 2")
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +103,7 @@ class TaskValidationEvidence:
             and 0 <= self.peak_memory_bytes <= task.maximum_peak_memory_bytes
             and bool(self.split_strategy.strip())
             and has_group_split
-            and self.held_out_groups > 0
+            and self.held_out_groups >= task.minimum_held_out_groups
             and self.held_out_trials > 0
         )
 
