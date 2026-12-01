@@ -47,14 +47,38 @@ Keep the custom PySide6/QML interface, modular game launcher, and TCP + MessageP
 
 The interface owns the full signal pipeline: acquisition, preprocessing and feature extraction, and classification. Use BrainFlow DataFilter for supported operations, NumPy for arrays and feature math, and SciPy for selected operations not already covered; apply each filter and feature stage once rather than repeating processing across libraries or games. Games can receive any combination of raw EEG samples, processed features, and interpreted actions over TCP + MessagePack; game processes consume these outputs rather than doing EEG processing or classification themselves. Interpreted actions come from the classifier; band power alone is not a focus label.
 
-Evaluate MNE-RT's `AdaptiveLMSFilter` for artifacts with a clean reference channel, `ASRDenoiser` for transient artifacts when an automatically available clean baseline is suitable, and `ORICA` for online source separation with experimentally validated artifact-component selection. Adapt these chunk-level algorithms to BrainFlow data without MNE-RT's LSL transport. Compare candidates on labeled replay data for artifact reduction, preservation of clean EEG/features, and latency/CPU; select the processing path experimentally and do not stack methods by default.
+Detect and track bad EEG channels automatically with rolling per-channel quality measures, retaining channel values and quality flags. Evaluate MNE-RT's `AdaptiveLMSFilter` only when a suitable artifact-reference channel is available and is not itself an intentional control; calibrate `ASRDenoiser` from automatically selected high-quality, low-artifact neutral windows; compare ASR with offline MNE-Python ICA and online MNE-RT `ORICA` using experimentally validated component selection. Adapt chunk processors to BrainFlow/NumPy/SciPy data without MNE-RT's LSL transport. Keep corrected EEG as a derived stream and compare artifact reduction, preservation of neural and intentional-control signals, and latency on labeled replay; test LMS, ICA/ORICA, and ASR as separate candidates rather than stacking them by default.
 
 Expose interchangeable classifiers through a common task-specific interface, with a separate candidate pool for each detection task: Scikit-learn for traditional EEG classification, PyTorch with Braindecode for advanced EEG-specific models, and River for online adaptation when reliable labels are available. Use MOABB for standardized offline benchmarking, then validate candidates on consented, task-labeled recordings with subject/session-separated splits where appropriate.
 
-Automatically select among candidates per task using held-out task-specific performance, calibrated confidence, latency, and resource cost; do not hardcode a universal winner. Emit an action only above its validated task confidence threshold; otherwise abstain and use the game's neutral/no-op fallback. Choose CPU or GPU per candidate from measured end-to-end benefit, retaining CPU execution where GPU offers no benefit.
+Automatically select among candidates per task using held-out task-specific performance, calibrated confidence, latency, and resource cost; do not hardcode a universal winner. Emit an action only when signal quality and its validated task confidence threshold pass; otherwise abstain, use the game's neutral/no-op fallback, and record the suppression. Choose CPU or GPU per candidate from measured end-to-end benefit, retaining CPU execution where GPU offers no benefit.
 
-### Recording and calibration
+### Neural and physical input paths
 
-Raw EEG recording is off by default and requires explicit consent from every participant being recorded. With consent, save session-scoped recordings for replay, debugging, or classifier training.
+Keep neural EEG and physical inputs as separate, timestamped paths. The neural path processes BrainFlow EEG through channel-quality flags, selected artifact correction, feature extraction, and neural classification. The physical-input path uses dedicated movement/ocular/facial sensors or explicitly designated raw/auxiliary channels and event markers with its own detectors; it does not pass through neural filters or classifiers. Correlate paths for evaluation and combine them only at the game-output boundary with their source labels. An EEG movement artifact alone is not evidence of a neural class or a validated physical command.
 
-During gameplay and normal signal use, calibration runs automatically and continuously, adapting baseline estimates, normalization, and drift compensation. Keep calibration and River's online model state session-scoped; River updates require reliable task labels or feedback. Do not require manual calibration or persistent individual profiles. Calibration effectiveness and online adaptation require experimental validation.
+Artifact correction writes channel masks, artifact annotations, cleaned EEG, and classifier decisions as derived data; never overwrite raw streams or separately detected intentional-control events.
+
+### Candidate game inputs and evaluation
+
+Record each candidate as a separate timestamped label with its source, onset/offset, side or direction, sustained duration, repetitions, and intensity/effort where applicable. Include idle/rest and non-target trials for false-positive measurement.
+
+**Physical-input candidates**
+- Hands — twitching, clenching, opening, flexing, relaxing, finger tapping, individual finger movement (record the finger), pinching, and wrist rotation. Label left/right, direction, sustained holds, repetitions/rate, and intensity where measurable.
+- Arms — flexing, extending, lifting, lowering, elbow bending, and shoulder shrugging. Label left/right, direction, holds, repetitions, and movement intensity/range.
+- Feet and legs — toe curling, foot tapping, foot flexion, ankle rotation, and leg lifting. Label left/right, direction, holds, repetitions, and intensity/range.
+- Eyes — single, double, and repeated blinking; winking; prolonged eye closure; looking left, right, up, and down; and visual fixation. Record wink side, blink count, gaze direction, and closure/fixation duration.
+- Face — smiling, frowning, eyebrow raising, squinting, and nose scrunching. Record left/right variants where applicable, duration, repetitions, and intensity where measurable.
+- Jaw — clenching, opening, and closing. Record side where observable, duration, repetitions, and intensity where measurable.
+- Head — nodding, shaking, tilting, and turning. Record left/right direction, holds, repetitions, and movement intensity/amplitude.
+
+**Neural-signal candidates**
+- Motor imagery — imagined hand, arm, finger, foot, and leg movements. Label laterality, cue, sustained trial duration, repetitions, and no-movement controls.
+- Cognitive activity — selective, sustained, alternating, divided, and goal-directed attention; relaxation; mental arithmetic; visualization; and mental workload. Record prompt/condition, duration, task outcome or difficulty, and workload self-report where applicable; do not assign a focus label to a frequency band.
+- Stimulus responses — SSVEP, P300, and auditory evoked responses. Record stimulus identity and onset/offset, target/non-target status, frequency or audio markers, and response window.
+
+Evaluate every candidate and applicable variant for detection accuracy, end-to-end latency, false positives during idle/non-target trials, repeatability across trials/sessions, player comfort, and practical gameplay usability. Do not assume the available EEG headset can distinguish every candidate; mark inputs unsupported or experimental until labeled trials demonstrate reliable detection.
+
+Raw EEG recording is off by default and requires explicit consent from every participant being recorded. With consent, preserve immutable session-scoped raw EEG, physical/control events, stimulus/task markers, and labels for replay, debugging, or classifier training; store channel masks, artifact annotations, and corrected EEG separately.
+
+During gameplay and normal signal use, calibration runs automatically and continuously, selecting high-quality, low-artifact neutral windows to adapt baseline estimates, normalization, and drift compensation. Hold calibration if no suitable clean window is available. Keep calibration and River's online model state session-scoped; River updates require reliable task labels or feedback. Do not require manual calibration or persistent individual profiles. Calibration effectiveness and online adaptation require experimental validation.
