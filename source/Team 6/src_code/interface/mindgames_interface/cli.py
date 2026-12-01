@@ -101,6 +101,49 @@ def _run_command(arguments: list[str], working_directory: Path) -> None:
         raise typer.Exit(code=result.returncode)
 
 
+def _pip_is_available(working_directory: Path) -> bool:
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "--version"],
+            cwd=working_directory,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    except OSError:
+        return False
+    return result.returncode == 0
+
+
+def _is_virtual_environment() -> bool:
+    return sys.prefix != sys.base_prefix
+
+
+def _ensure_pip(working_directory: Path) -> None:
+    if _pip_is_available(working_directory):
+        return
+    if not _is_virtual_environment():
+        typer.echo(
+            "pip is missing and this Python is not an isolated virtual environment. "
+            "Use a Python 3.13 virtual environment with pip, then retry.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    typer.echo("pip is missing from this virtual environment; restoring it with ensurepip...")
+    _run_command(
+        [sys.executable, "-m", "ensurepip", "--upgrade"],
+        working_directory,
+    )
+    if not _pip_is_available(working_directory):
+        typer.echo(
+            "Could not restore pip with ensurepip; install pip in this virtual environment "
+            "and retry.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+
 def _build_release_wheel() -> None:
     try:
         source_root = _find_source_root()
@@ -111,6 +154,7 @@ def _build_release_wheel() -> None:
         raise typer.Exit(code=1) from error
 
     typer.echo(f"Building release wheel from {source_root}...")
+    _ensure_pip(source_root)
     _run_command(
         [
             sys.executable,
@@ -134,6 +178,7 @@ def _install_development_package() -> None:
         typer.echo(f"Development install unavailable: {error}", err=True)
         raise typer.Exit(code=1) from error
 
+    _ensure_pip(source_root)
     typer.echo("Installing the editable development package and developer tools...")
     _run_command(
         [sys.executable, "-m", "pip", "install", "--editable", ".[dev]"],

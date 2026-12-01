@@ -62,6 +62,60 @@ def test_build_mode_builds_release_wheel_without_running_application(
     assert "Release wheel written" in result.output
 
 
+def test_build_mode_restores_missing_pip_inside_virtual_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _source_root(tmp_path / "checkout")
+    monkeypatch.setenv("MINDGAMES_SOURCE_ROOT", str(root))
+    monkeypatch.setattr(cli, "_is_virtual_environment", lambda: True)
+    pip_checks = iter((False, True))
+    monkeypatch.setattr(cli, "_pip_is_available", lambda _cwd: next(pip_checks))
+    commands = []
+    monkeypatch.setattr(cli, "_run_command", lambda args, cwd: commands.append((args, cwd)))
+
+    result = runner.invoke(cli.app, ["--build"])
+
+    assert result.exit_code == 0, result.output
+    assert commands == [
+        ([sys.executable, "-m", "ensurepip", "--upgrade"], root),
+        (
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "wheel",
+                "--no-deps",
+                "--wheel-dir",
+                str(root / "dist"),
+                ".",
+            ],
+            root,
+        ),
+    ]
+    assert "restoring it with ensurepip" in result.output
+
+
+def test_build_mode_does_not_bootstrap_pip_outside_virtual_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _source_root(tmp_path / "checkout")
+    monkeypatch.setenv("MINDGAMES_SOURCE_ROOT", str(root))
+    monkeypatch.setattr(cli, "_pip_is_available", lambda _cwd: False)
+    monkeypatch.setattr(cli, "_is_virtual_environment", lambda: False)
+    monkeypatch.setattr(
+        cli,
+        "_run_command",
+        lambda *_args, **_kwargs: pytest.fail("must not bootstrap pip outside a venv"),
+    )
+
+    result = runner.invoke(cli.app, ["--build"])
+
+    assert result.exit_code == 1
+    assert "not an isolated virtual environment" in result.output
+
+
 def test_dev_mode_installs_editable_checkout_with_developer_tools(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
