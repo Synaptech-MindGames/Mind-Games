@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from time import sleep
 
 import numpy as np
+import pytest
 from PySide6.QtCore import QProcess
 
 from mindgames_interface import acquisition as acquisition_module
@@ -44,7 +45,11 @@ class StubClassifier:
         return self.probabilities or {"left": 0.9, "right": 0.1}
 
 
-def _task(feature_names: tuple[str, ...] = ("alpha", "beta_variation")) -> TaskDefinition:
+def _task(
+    feature_names: tuple[str, ...] = ("alpha", "beta_variation"),
+    *,
+    minimum_held_out_groups: int = 3,
+) -> TaskDefinition:
     return TaskDefinition(
         task_id="mindball",
         feature_names=feature_names,
@@ -53,6 +58,7 @@ def _task(feature_names: tuple[str, ...] = ("alpha", "beta_variation")) -> TaskD
         minimum_validation_accuracy=0.75,
         maximum_latency_ms=20.0,
         maximum_peak_memory_bytes=8192,
+        minimum_held_out_groups=minimum_held_out_groups,
     )
 
 
@@ -299,6 +305,66 @@ def test_model_without_held_out_group_validation_abstains() -> None:
     assert decision.action == "noop"
     assert "validation" in decision.reason
     assert classifier.calls == 0
+
+
+def test_single_held_out_group_does_not_qualify_for_default_minimum() -> None:
+    classifier = StubClassifier(
+        validation=TaskValidationEvidence(
+            accuracy=0.99,
+            latency_ms=1.0,
+            peak_memory_bytes=1024,
+            split_strategy="leave-one-session-out",
+            held_out_groups=1,
+            held_out_trials=60,
+        )
+    )
+    decision = TaskActionPipeline().decide(_snapshot(), _task(), classifier)
+
+    assert decision.action == "noop"
+    assert "validation" in decision.reason
+    assert classifier.calls == 0
+
+
+def test_minimum_held_out_groups_is_task_specific_and_cannot_be_one() -> None:
+    with pytest.raises(ValueError, match="minimum_held_out_groups"):
+        _task(minimum_held_out_groups=1)
+
+    classifier = StubClassifier(
+        validation=TaskValidationEvidence(
+            accuracy=0.99,
+            latency_ms=1.0,
+            peak_memory_bytes=1024,
+            split_strategy="leave-one-session-out",
+            held_out_groups=3,
+            held_out_trials=60,
+        )
+    )
+    decision = TaskActionPipeline().decide(
+        _snapshot(), _task(minimum_held_out_groups=4), classifier
+    )
+
+    assert decision.action == "noop"
+    assert "validation" in decision.reason
+    assert classifier.calls == 0
+
+
+def test_task_can_configure_two_held_out_groups_as_its_minimum() -> None:
+    classifier = StubClassifier(
+        validation=TaskValidationEvidence(
+            accuracy=0.99,
+            latency_ms=1.0,
+            peak_memory_bytes=1024,
+            split_strategy="leave-one-session-out",
+            held_out_groups=2,
+            held_out_trials=60,
+        )
+    )
+    decision = TaskActionPipeline().decide(
+        _snapshot(), _task(minimum_held_out_groups=2), classifier
+    )
+
+    assert decision.action == "left"
+    assert classifier.calls == 1
 
 
 def test_missing_task_feature_abstains_without_prediction() -> None:
