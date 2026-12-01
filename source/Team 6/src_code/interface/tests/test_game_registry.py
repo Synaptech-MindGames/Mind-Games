@@ -8,21 +8,17 @@ import pytest
 from mindgames_interface.games.registry import load_game_registry
 
 
-def test_bundled_manifest_registers_pico_park_and_preserves_protocol_demo() -> None:
+def test_bundled_manifest_registers_only_pico_park_without_launch_arguments() -> None:
     manifest = Path(__file__).resolve().parents[1] / "mindgames_interface" / "games.json"
 
     games = load_game_registry(manifest)
 
-    assert [game.id for game in games] == ["pico-park", "protocol-demo"]
+    assert [game.id for game in games] == ["pico-park"]
     pico_park = games[0]
-    assert pico_park.name == "Pico Park (BCI mode)"
+    assert pico_park.name == "Pico Park"
     assert pico_park.program == "mindgames-pico-park"
-    assert pico_park.args == ("--mode", "bci")
+    assert pico_park.args == ()
     assert pico_park.working_directory == ""
-
-    protocol_demo = games[1]
-    assert protocol_demo.program == "{python}"
-    assert protocol_demo.args == ("-m", "mindgames_interface.games.protocol_demo")
 
 
 def test_registry_rejects_duplicate_normalized_ids(tmp_path) -> None:
