@@ -121,6 +121,30 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     spacing: 10
                     TextField {
+                        id: eventMarkerLabel
+                        Layout.fillWidth: true
+                        placeholderText: "Operator event label (e.g. cue_a, rest)"
+                        color: "#f4f7fb"
+                        placeholderTextColor: mutedColor
+                        background: Rectangle { color: "#10151d"; radius: 7; border.color: "#344252" }
+                    }
+                    Button {
+                        text: "Mark event"
+                        enabled: eeg.canMarkEvent && eventMarkerLabel.text.trim().length > 0
+                        onClicked: eeg.markEvent(eventMarkerLabel.text)
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: "Markers use the latest source-sample timestamp and are operator annotations, not verified task labels."
+                    color: mutedColor
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    TextField {
                         id: brainFlowBoardId
                         Layout.preferredWidth: 190
                         placeholderText: "BrainFlow board ID (-1 = synthetic)"
