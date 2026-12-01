@@ -1,5 +1,14 @@
 [
   {
+    "id": "pico-park",
+    "name": "Pico Park (BCI mode)",
+    "program": "mindgames-pico-park",
+    "args": [
+      "--mode",
+      "bci"
+    ]
+  },
+  {
     "id": "protocol-demo",
     "name": "Protocol demo (no gameplay)",
     "program": "{python}",
