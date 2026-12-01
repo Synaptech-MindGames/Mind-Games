@@ -1,4 +1,4 @@
-"""Local session metadata storage. Raw EEG and derived band powers are never persisted."""
+"""Local session metadata storage; raw EEG uses separate explicit opt-in recording."""
 
 from __future__ import annotations
 
