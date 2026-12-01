@@ -27,6 +27,8 @@ python -m pipx ensurepath  # run once; reopen the terminal if PATH changed
 python -m pipx install --editable ".[dev]"
 ```
 
+For one-step setup from `source/Team 6/src_code`, run `install_mindgames.bat` on Windows or `./install_mindgames.sh` on macOS. Each script installs the interface with pipx, adds pipx's app directory to the user `PATH`, and runs `mindgames --build`. Python 3.13 is required; reopen terminals after setup if you want the updated `PATH` in them.
+
 The `mindgames` console command (also available as `mindgames-interface`) is installed into the active environment's scripts directory; activate the virtual environment before using it. The `pipx` setup above places it on your user `PATH`. A bare `mindgames` launches the interface; `mindgames run` is explicit, and `mindgames doctor` checks Python dependencies and discovers LSL EEG streams.
 
 `mindgames --build` builds a release wheel into `dist/` from the detected source checkout. `mindgames --dev` installs the checkout editable with developer tools into the command's Python environment; it does not launch the UI. Both modes can locate the checkout from the current directory or `MINDGAMES_SOURCE_ROOT`. After the development install, use `mindgames run` to launch the interface.
