@@ -1,3 +1,4 @@
+use crate::levels::{REFERENCE_LEVELS, ReferenceLevel};
 use bevy::asset::RenderAssetUsages;
 use bevy::color::ColorToPacked;
 use bevy::prelude::{Assets, Color, Handle, Image, Resource};
@@ -102,6 +103,10 @@ pub(crate) struct GameSprites {
     pub hazard: Option<Handle<Image>>,
     pub exit: Option<Handle<Image>>,
     pub background: Option<Handle<Image>>,
+    pub reference_levels: Vec<Handle<Image>>,
+    pub reference_players: Vec<Handle<Image>>,
+    pub reference_key: Option<Handle<Image>>,
+    pub reference_crate: Option<Handle<Image>>,
 }
 
 pub(crate) fn build_game_sprites(images: &mut Assets<Image>) -> GameSprites {
@@ -149,6 +154,21 @@ pub(crate) fn build_game_sprites(images: &mut Assets<Image>) -> GameSprites {
         _ => None,
     }));
     let background = images.add(background_image());
+    let reference_levels = REFERENCE_LEVELS
+        .iter()
+        .map(|level| images.add(reference_level_image(level)))
+        .collect();
+    let reference_players = [
+        Color::srgb_u8(255, 93, 93),
+        Color::srgb_u8(79, 195, 247),
+        Color::srgb_u8(156, 204, 101),
+        Color::srgb_u8(255, 202, 40),
+    ]
+    .into_iter()
+    .map(|color| images.add(reference_player_image(color)))
+    .collect();
+    let reference_key = images.add(reference_key_image());
+    let reference_crate = images.add(reference_crate_image());
 
     GameSprites {
         players,
@@ -157,6 +177,10 @@ pub(crate) fn build_game_sprites(images: &mut Assets<Image>) -> GameSprites {
         hazard: Some(hazard),
         exit: Some(exit),
         background: Some(background),
+        reference_levels,
+        reference_players,
+        reference_key: Some(reference_key),
+        reference_crate: Some(reference_crate),
     }
 }
 
@@ -190,55 +214,283 @@ fn pixel_image(rows: &[&str], color_for: impl Fn(u8) -> Option<Color>) -> Image 
     )
 }
 
-fn background_image() -> Image {
-    const WIDTH: usize = 160;
-    const HEIGHT: usize = 96;
-    const STARS: &[(usize, usize)] = &[
-        (11, 10),
-        (27, 21),
-        (39, 8),
-        (58, 15),
-        (72, 6),
-        (89, 24),
-        (106, 11),
-        (124, 18),
-        (146, 7),
-        (151, 31),
-        (21, 35),
-        (67, 31),
-        (117, 39),
-        (138, 34),
-    ];
+fn reference_level_image(level: &ReferenceLevel) -> Image {
+    const TILE: usize = 16;
+    let width = level.grid.first().map_or(0, |row| row.len()) * TILE;
+    let height = level.grid.len() * TILE;
+    let mut pixels = vec![0; width * height * 4];
+    blend_rect(
+        &mut pixels,
+        width,
+        height,
+        0,
+        0,
+        width,
+        height,
+        Color::srgba(10.0 / 255.0, 13.0 / 255.0, 21.0 / 255.0, 0.55),
+    );
 
-    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let sky_height = y as f32;
-            let far_ridge = 59.0 + (x as f32 * 0.055).sin() * 7.0;
-            let near_ridge = 73.0 + (x as f32 * 0.042 + 0.8).sin() * 6.0;
-            let gradient = 1.0 - y as f32 / (HEIGHT - 1) as f32;
-            let mut color = if sky_height > near_ridge {
-                Color::srgb(0.055, 0.13, 0.20)
-            } else if sky_height > far_ridge {
-                Color::srgb(0.075, 0.19, 0.28)
-            } else {
-                Color::srgb(
-                    0.035 + gradient * 0.045,
-                    0.065 + gradient * 0.055,
-                    0.12 + gradient * 0.075,
-                )
-            };
-            if STARS.contains(&(x, y)) {
-                color = Color::srgb(0.70, 0.92, 0.92);
+    for (tile_y, row) in level.grid.iter().enumerate() {
+        for (tile_x, tile) in row.bytes().enumerate() {
+            let x = tile_x * TILE;
+            let y = tile_y * TILE;
+            match tile {
+                b'#' => {
+                    fill_rect(
+                        &mut pixels,
+                        width,
+                        height,
+                        x,
+                        y,
+                        TILE,
+                        TILE,
+                        Color::srgb_u8(40, 47, 67),
+                    );
+                    fill_rect(
+                        &mut pixels,
+                        width,
+                        height,
+                        x,
+                        y + TILE - 2,
+                        TILE,
+                        2,
+                        Color::srgb_u8(28, 33, 50),
+                    );
+                    let open_above =
+                        tile_y == 0 || level.grid[tile_y - 1].as_bytes()[tile_x] != b'#';
+                    if open_above {
+                        fill_rect(
+                            &mut pixels,
+                            width,
+                            height,
+                            x,
+                            y,
+                            TILE,
+                            3,
+                            Color::srgb_u8(74, 86, 119),
+                        );
+                        blend_rect(
+                            &mut pixels,
+                            width,
+                            height,
+                            x,
+                            y,
+                            TILE,
+                            1,
+                            Color::srgba(1.0, 1.0, 1.0, 0.06),
+                        );
+                    }
+                }
+                b'-' => {
+                    fill_rect(
+                        &mut pixels,
+                        width,
+                        height,
+                        x,
+                        y,
+                        TILE,
+                        4,
+                        Color::srgb_u8(77, 88, 120),
+                    );
+                    blend_rect(
+                        &mut pixels,
+                        width,
+                        height,
+                        x,
+                        y,
+                        TILE,
+                        1,
+                        Color::srgba(1.0, 1.0, 1.0, 0.12),
+                    );
+                    blend_rect(
+                        &mut pixels,
+                        width,
+                        height,
+                        x,
+                        y + 4,
+                        TILE,
+                        1,
+                        Color::srgba(0.0, 0.0, 0.0, 0.25),
+                    );
+                }
+                b'^' => {
+                    for spike in 0..3 {
+                        let left = x as f32 + spike as f32 * TILE as f32 / 3.0;
+                        let right = x as f32 + (spike + 1) as f32 * TILE as f32 / 3.0;
+                        let middle = (left + right) / 2.0;
+                        fill_triangle(
+                            &mut pixels,
+                            width,
+                            height,
+                            [
+                                (left, (y + TILE) as f32),
+                                (middle, (y + 3) as f32),
+                                (right, (y + TILE) as f32),
+                            ],
+                            Color::srgb_u8(154, 163, 189),
+                        );
+                        fill_triangle(
+                            &mut pixels,
+                            width,
+                            height,
+                            [
+                                (middle - 1.4, (y + 6) as f32),
+                                (middle, (y + 3) as f32),
+                                (middle + 1.4, (y + 6) as f32),
+                            ],
+                            Color::srgb_u8(226, 89, 107),
+                        );
+                    }
+                }
+                _ => {}
             }
-            let start = (y * WIDTH + x) * 4;
-            pixels[start..start + 4].copy_from_slice(&color.to_srgba().to_u8_array());
         }
     }
+
+    blend_rect(
+        &mut pixels,
+        width,
+        height,
+        0,
+        0,
+        width,
+        1,
+        Color::srgba(1.0, 1.0, 1.0, 0.07),
+    );
+    blend_rect(
+        &mut pixels,
+        width,
+        height,
+        0,
+        height - 1,
+        width,
+        1,
+        Color::srgba(1.0, 1.0, 1.0, 0.07),
+    );
+    blend_rect(
+        &mut pixels,
+        width,
+        height,
+        0,
+        0,
+        1,
+        height,
+        Color::srgba(1.0, 1.0, 1.0, 0.07),
+    );
+    blend_rect(
+        &mut pixels,
+        width,
+        height,
+        width - 1,
+        0,
+        1,
+        height,
+        Color::srgba(1.0, 1.0, 1.0, 0.07),
+    );
+
+    image_from_pixels(width, height, pixels)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_rect(
+    pixels: &mut [u8],
+    image_width: usize,
+    image_height: usize,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    color: Color,
+) {
+    let rgba = color.to_srgba().to_u8_array();
+    for py in y.min(image_height)..y.saturating_add(height).min(image_height) {
+        for px in x.min(image_width)..x.saturating_add(width).min(image_width) {
+            let index = (py * image_width + px) * 4;
+            pixels[index..index + 4].copy_from_slice(&rgba);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blend_rect(
+    pixels: &mut [u8],
+    image_width: usize,
+    image_height: usize,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    color: Color,
+) {
+    let source = color.to_srgba().to_u8_array();
+    for py in y.min(image_height)..y.saturating_add(height).min(image_height) {
+        for px in x.min(image_width)..x.saturating_add(width).min(image_width) {
+            let index = (py * image_width + px) * 4;
+            let alpha = f32::from(source[3]) / 255.0;
+            for channel in 0..3 {
+                let dest = f32::from(pixels[index + channel]);
+                pixels[index + channel] =
+                    (f32::from(source[channel]) * alpha + dest * (1.0 - alpha)) as u8;
+            }
+            pixels[index + 3] = 255;
+        }
+    }
+}
+
+fn fill_triangle(
+    pixels: &mut [u8],
+    image_width: usize,
+    image_height: usize,
+    points: [(f32, f32); 3],
+    color: Color,
+) {
+    let min_x = points
+        .iter()
+        .map(|point| point.0.floor() as isize)
+        .min()
+        .unwrap_or(0)
+        .max(0) as usize;
+    let max_x = points
+        .iter()
+        .map(|point| point.0.ceil() as isize)
+        .max()
+        .unwrap_or(0)
+        .max(0) as usize;
+    let min_y = points
+        .iter()
+        .map(|point| point.1.floor() as isize)
+        .min()
+        .unwrap_or(0)
+        .max(0) as usize;
+    let max_y = points
+        .iter()
+        .map(|point| point.1.ceil() as isize)
+        .max()
+        .unwrap_or(0)
+        .max(0) as usize;
+    let cross = |a: (f32, f32), b: (f32, f32), p: (f32, f32)| {
+        (p.0 - a.0) * (b.1 - a.1) - (p.1 - a.1) * (b.0 - a.0)
+    };
+    let rgba = color.to_srgba().to_u8_array();
+    for y in min_y..max_y.min(image_height) {
+        for x in min_x..max_x.min(image_width) {
+            let point = (x as f32 + 0.5, y as f32 + 0.5);
+            let a = cross(points[0], points[1], point);
+            let b = cross(points[1], points[2], point);
+            let c = cross(points[2], points[0], point);
+            if (a >= 0.0 && b >= 0.0 && c >= 0.0) || (a <= 0.0 && b <= 0.0 && c <= 0.0) {
+                let index = (y * image_width + x) * 4;
+                pixels[index..index + 4].copy_from_slice(&rgba);
+            }
+        }
+    }
+}
+
+fn image_from_pixels(width: usize, height: usize, pixels: Vec<u8>) -> Image {
     Image::new(
         Extent3d {
-            width: WIDTH as u32,
-            height: HEIGHT as u32,
+            width: width as u32,
+            height: height as u32,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
@@ -246,6 +498,369 @@ fn background_image() -> Image {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_rounded_rect(
+    pixels: &mut [u8],
+    image_width: usize,
+    image_height: usize,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    radius: f32,
+    color: Color,
+) {
+    raster_rounded_rect(
+        pixels,
+        image_width,
+        image_height,
+        (x, y, width, height),
+        radius,
+        color,
+        false,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blend_rounded_rect(
+    pixels: &mut [u8],
+    image_width: usize,
+    image_height: usize,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    radius: f32,
+    color: Color,
+) {
+    raster_rounded_rect(
+        pixels,
+        image_width,
+        image_height,
+        (x, y, width, height),
+        radius,
+        color,
+        true,
+    );
+}
+
+fn raster_rounded_rect(
+    pixels: &mut [u8],
+    image_width: usize,
+    image_height: usize,
+    rect: (f32, f32, f32, f32),
+    radius: f32,
+    color: Color,
+    blend: bool,
+) {
+    let (x, y, width, height) = rect;
+    let min_x = x.floor().max(0.0) as usize;
+    let max_x = (x + width).ceil().max(0.0) as usize;
+    let min_y = y.floor().max(0.0) as usize;
+    let max_y = (y + height).ceil().max(0.0) as usize;
+    let radius = radius.min(width / 2.0).min(height / 2.0);
+    for py in min_y..max_y.min(image_height) {
+        for px in min_x..max_x.min(image_width) {
+            let sample_x = px as f32 + 0.5;
+            let sample_y = py as f32 + 0.5;
+            let nearest_x = sample_x.clamp(x + radius, x + width - radius);
+            let nearest_y = sample_y.clamp(y + radius, y + height - radius);
+            if (sample_x - nearest_x).powi(2) + (sample_y - nearest_y).powi(2) > radius.powi(2) {
+                continue;
+            }
+            let index = (py * image_width + px) * 4;
+            if blend {
+                blend_pixel(pixels, index, color);
+            } else {
+                pixels[index..index + 4].copy_from_slice(&color.to_srgba().to_u8_array());
+            }
+        }
+    }
+}
+
+fn fill_circle(
+    pixels: &mut [u8],
+    image_width: usize,
+    image_height: usize,
+    center_x: f32,
+    center_y: f32,
+    radius: f32,
+    color: Color,
+) {
+    raster_circle(
+        pixels,
+        image_width,
+        image_height,
+        center_x,
+        center_y,
+        radius,
+        color,
+        false,
+        0.0,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stroke_circle(
+    pixels: &mut [u8],
+    image_width: usize,
+    image_height: usize,
+    center_x: f32,
+    center_y: f32,
+    radius: f32,
+    width: f32,
+    color: Color,
+) {
+    raster_circle(
+        pixels,
+        image_width,
+        image_height,
+        center_x,
+        center_y,
+        radius,
+        color,
+        true,
+        width,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn raster_circle(
+    pixels: &mut [u8],
+    image_width: usize,
+    image_height: usize,
+    center_x: f32,
+    center_y: f32,
+    radius: f32,
+    color: Color,
+    stroke: bool,
+    stroke_width: f32,
+) {
+    let min_x = (center_x - radius - 1.0).floor().max(0.0) as usize;
+    let max_x = (center_x + radius + 1.0).ceil().max(0.0) as usize;
+    let min_y = (center_y - radius - 1.0).floor().max(0.0) as usize;
+    let max_y = (center_y + radius + 1.0).ceil().max(0.0) as usize;
+    for y in min_y..max_y.min(image_height) {
+        for x in min_x..max_x.min(image_width) {
+            let distance =
+                ((x as f32 + 0.5 - center_x).powi(2) + (y as f32 + 0.5 - center_y).powi(2)).sqrt();
+            let inside = if stroke {
+                (distance - radius).abs() <= stroke_width / 2.0
+            } else {
+                distance <= radius
+            };
+            if inside {
+                let index = (y * image_width + x) * 4;
+                if color.to_srgba().alpha < 1.0 {
+                    blend_pixel(pixels, index, color);
+                } else {
+                    pixels[index..index + 4].copy_from_slice(&color.to_srgba().to_u8_array());
+                }
+            }
+        }
+    }
+}
+
+fn draw_line(
+    pixels: &mut [u8],
+    image_width: usize,
+    image_height: usize,
+    start: (f32, f32),
+    end: (f32, f32),
+    width: f32,
+    color: Color,
+) {
+    let min_x = (start.0.min(end.0) - width).floor().max(0.0) as usize;
+    let max_x = (start.0.max(end.0) + width).ceil().max(0.0) as usize;
+    let min_y = (start.1.min(end.1) - width).floor().max(0.0) as usize;
+    let max_y = (start.1.max(end.1) + width).ceil().max(0.0) as usize;
+    let segment_x = end.0 - start.0;
+    let segment_y = end.1 - start.1;
+    let length_squared = segment_x * segment_x + segment_y * segment_y;
+    for y in min_y..max_y.min(image_height) {
+        for x in min_x..max_x.min(image_width) {
+            let point_x = x as f32 + 0.5 - start.0;
+            let point_y = y as f32 + 0.5 - start.1;
+            let along =
+                ((point_x * segment_x + point_y * segment_y) / length_squared).clamp(0.0, 1.0);
+            let dx = start.0 + along * segment_x - (x as f32 + 0.5);
+            let dy = start.1 + along * segment_y - (y as f32 + 0.5);
+            if dx * dx + dy * dy <= (width / 2.0).powi(2) {
+                let index = (y * image_width + x) * 4;
+                pixels[index..index + 4].copy_from_slice(&color.to_srgba().to_u8_array());
+            }
+        }
+    }
+}
+
+fn blend_pixel(pixels: &mut [u8], index: usize, color: Color) {
+    let source = color.to_srgba().to_u8_array();
+    let alpha = f32::from(source[3]) / 255.0;
+    for channel in 0..3 {
+        let destination = f32::from(pixels[index + channel]);
+        pixels[index + channel] =
+            (f32::from(source[channel]) * alpha + destination * (1.0 - alpha)) as u8;
+    }
+    pixels[index + 3] = 255;
+}
+
+fn reference_player_image(body: Color) -> Image {
+    const WIDTH: usize = 12;
+    const HEIGHT: usize = 14;
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    fill_rounded_rect(
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        0.0,
+        0.0,
+        WIDTH as f32,
+        HEIGHT as f32,
+        3.5,
+        body,
+    );
+    blend_rounded_rect(
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        1.0,
+        1.0,
+        WIDTH as f32 - 2.0,
+        2.5,
+        1.5,
+        Color::srgba(1.0, 1.0, 1.0, 0.18),
+    );
+    for eye_x in [3.8, 8.2] {
+        fill_circle(
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            eye_x,
+            4.76,
+            1.35,
+            Color::srgb_u8(16, 19, 28),
+        );
+        fill_circle(
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            eye_x + 0.4,
+            4.36,
+            0.5,
+            Color::srgba(1.0, 1.0, 1.0, 0.9),
+        );
+    }
+    image_from_pixels(WIDTH, HEIGHT, pixels)
+}
+
+fn reference_key_image() -> Image {
+    const WIDTH: usize = 10;
+    const HEIGHT: usize = 12;
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    let gold = Color::srgb_u8(255, 215, 94);
+    stroke_circle(&mut pixels, WIDTH, HEIGHT, 5.0, 4.0, 3.0, 1.8, gold);
+    draw_line(
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        (5.0, 6.0),
+        (5.0, 11.0),
+        1.8,
+        gold,
+    );
+    draw_line(
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        (5.0, 9.0),
+        (8.0, 9.0),
+        1.8,
+        gold,
+    );
+    image_from_pixels(WIDTH, HEIGHT, pixels)
+}
+
+fn reference_crate_image() -> Image {
+    const SIZE: usize = 16;
+    let mut pixels = vec![0; SIZE * SIZE * 4];
+    fill_rounded_rect(
+        &mut pixels,
+        SIZE,
+        SIZE,
+        0.0,
+        0.0,
+        SIZE as f32,
+        SIZE as f32,
+        2.0,
+        Color::srgb_u8(154, 111, 69),
+    );
+    fill_rect(
+        &mut pixels,
+        SIZE,
+        SIZE,
+        1,
+        1,
+        SIZE - 2,
+        2,
+        Color::srgb_u8(185, 137, 90),
+    );
+    draw_line(
+        &mut pixels,
+        SIZE,
+        SIZE,
+        (2.0, 2.0),
+        (14.0, 14.0),
+        1.0,
+        Color::srgb_u8(123, 87, 52),
+    );
+    draw_line(
+        &mut pixels,
+        SIZE,
+        SIZE,
+        (14.0, 2.0),
+        (2.0, 14.0),
+        1.0,
+        Color::srgb_u8(123, 87, 52),
+    );
+    image_from_pixels(SIZE, SIZE, pixels)
+}
+
+fn background_image() -> Image {
+    const WIDTH: usize = 700;
+    const HEIGHT: usize = 500;
+    let top = [22.0, 27.0, 43.0];
+    let bottom = [12.0, 15.0, 24.0];
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    for y in 0..HEIGHT {
+        let amount = y as f32 / (HEIGHT - 1) as f32;
+        let color = Color::srgb_u8(
+            (top[0] + (bottom[0] - top[0]) * amount) as u8,
+            (top[1] + (bottom[1] - top[1]) * amount) as u8,
+            (top[2] + (bottom[2] - top[2]) * amount) as u8,
+        );
+        for x in 0..WIDTH {
+            let index = (y * WIDTH + x) * 4;
+            pixels[index..index + 4].copy_from_slice(&color.to_srgba().to_u8_array());
+        }
+    }
+    for y in (0..HEIGHT).step_by(23) {
+        for x in (0..WIDTH).step_by(23) {
+            let offset = if (y / 23) % 2 == 0 { 0 } else { 11 };
+            blend_rect(
+                &mut pixels,
+                WIDTH,
+                HEIGHT,
+                (x + offset).min(WIDTH - 1),
+                y,
+                1,
+                1,
+                Color::srgba(1.0, 1.0, 1.0, 0.05),
+            );
+        }
+    }
+    image_from_pixels(WIDTH, HEIGHT, pixels)
 }
 
 #[cfg(test)]
@@ -281,6 +896,15 @@ mod tests {
         assert!(remainder.is_empty());
         assert!(pixels.iter().any(|pixel| pixel[3] == 0));
         assert!(pixels.iter().any(|pixel| pixel[3] == 255));
+    }
+
+    #[test]
+    fn reference_terrain_raster_preserves_source_tile_palette_and_dimensions() {
+        let image = reference_level_image(&REFERENCE_LEVELS[0]);
+        assert_eq!(image.size().to_array(), [768, 256]);
+        let pixels = image.data.as_ref().expect("generated terrain texture");
+        let offset = (8 * 768 + 8) * 4;
+        assert_eq!(&pixels[offset..offset + 4], &[40, 47, 67, 255]);
     }
 
     #[test]
@@ -329,7 +953,41 @@ mod tests {
                 .unwrap()
                 .size()
                 .to_array(),
-            [160, 96]
+            [700, 500]
+        );
+        assert_eq!(sprites.reference_levels.len(), REFERENCE_LEVELS.len());
+        assert_eq!(sprites.reference_players.len(), 4);
+        assert_eq!(
+            images
+                .get(&sprites.reference_players[0])
+                .unwrap()
+                .size()
+                .to_array(),
+            [12, 14]
+        );
+        assert_eq!(
+            images
+                .get(sprites.reference_key.as_ref().unwrap())
+                .unwrap()
+                .size()
+                .to_array(),
+            [10, 12]
+        );
+        assert_eq!(
+            images
+                .get(sprites.reference_crate.as_ref().unwrap())
+                .unwrap()
+                .size()
+                .to_array(),
+            [16, 16]
+        );
+        assert_eq!(
+            images
+                .get(&sprites.reference_levels[0])
+                .unwrap()
+                .size()
+                .to_array(),
+            [768, 256]
         );
     }
 }
