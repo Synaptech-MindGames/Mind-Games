@@ -137,7 +137,9 @@ ApplicationWindow {
                     }
                 }
 
-                RowLayout {
+                ColumnLayout {
+                    id: homeSectionOptions
+                    objectName: "homeSectionOptions"
                     Layout.fillWidth: true
                     spacing: 14
 
@@ -146,7 +148,7 @@ ApplicationWindow {
                         objectName: "playSectionButton"
                         text: "Play"
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 210
+                        Layout.preferredHeight: 132
                         background: Rectangle {
                             radius: 16
                             color: playSectionButton.down ? "#243847"
@@ -184,7 +186,7 @@ ApplicationWindow {
                         objectName: "connectSectionButton"
                         text: "Connect"
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 210
+                        Layout.preferredHeight: 132
                         background: Rectangle {
                             radius: 16
                             color: connectSectionButton.down ? "#243847"
@@ -222,7 +224,7 @@ ApplicationWindow {
                         objectName: "reviewSectionButton"
                         text: "Review"
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 210
+                        Layout.preferredHeight: 132
                         background: Rectangle {
                             radius: 16
                             color: reviewSectionButton.down ? "#243847"
