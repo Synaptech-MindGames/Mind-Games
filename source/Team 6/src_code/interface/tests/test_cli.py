@@ -16,7 +16,9 @@ def _source_root(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     (path / "mindgames_interface").mkdir()
     (path / "pyproject.toml").write_text(
-        '[project]\nname = "mindgames-team6-interface"\n',
+        '[project]\nname = "mindgames-team6-interface"\n'
+        "[project.optional-dependencies]\n"
+        'dev = ["ruff>=0.9,<1"]\n',
         encoding="utf-8",
     )
     return path
@@ -38,11 +40,20 @@ def test_build_mode_builds_release_wheel_without_running_application(
     root = _source_root(tmp_path / "checkout")
     monkeypatch.setenv("MINDGAMES_SOURCE_ROOT", str(root))
     commands = []
+    steps = []
+    monkeypatch.setattr(cli, "_ensure_pip", lambda _root: None)
+    monkeypatch.setattr(cli, "_run_safe_lint_fixer", lambda path: steps.append(("lint", path)))
+    monkeypatch.setattr(
+        cli,
+        "_build_rust_games",
+        lambda path, *, release: steps.append(("rust", path, release)),
+    )
     monkeypatch.setattr(cli, "_run_command", lambda args, cwd: commands.append((args, cwd)))
 
     result = runner.invoke(cli.app, ["--build"])
 
     assert result.exit_code == 0, result.output
+    assert steps == [("lint", root), ("rust", root, True)]
     assert commands == [
         (
             [
@@ -72,11 +83,19 @@ def test_build_mode_restores_missing_pip_inside_virtual_environment(
     pip_checks = iter((False, True))
     monkeypatch.setattr(cli, "_pip_is_available", lambda _cwd: next(pip_checks))
     commands = []
+    steps = []
+    monkeypatch.setattr(cli, "_run_safe_lint_fixer", lambda path: steps.append(("lint", path)))
+    monkeypatch.setattr(
+        cli,
+        "_build_rust_games",
+        lambda path, *, release: steps.append(("rust", path, release)),
+    )
     monkeypatch.setattr(cli, "_run_command", lambda args, cwd: commands.append((args, cwd)))
 
     result = runner.invoke(cli.app, ["--build"])
 
     assert result.exit_code == 0, result.output
+    assert steps == [("lint", root), ("rust", root, True)]
     assert commands == [
         ([sys.executable, "-m", "ensurepip", "--upgrade"], root),
         (
@@ -123,14 +142,21 @@ def test_dev_mode_installs_editable_checkout_with_developer_tools(
     root = _source_root(tmp_path / "checkout")
     monkeypatch.setenv("MINDGAMES_SOURCE_ROOT", str(root))
     commands = []
+    steps = []
+    monkeypatch.setattr(cli, "_ensure_pip", lambda _root: None)
+    monkeypatch.setattr(cli, "_run_safe_lint_fixer", lambda path: steps.append(("lint", path)))
+    monkeypatch.setattr(
+        cli,
+        "_build_rust_games",
+        lambda path, *, release: steps.append(("rust", path, release)),
+    )
     monkeypatch.setattr(cli, "_run_command", lambda args, cwd: commands.append((args, cwd)))
 
     result = runner.invoke(cli.app, ["--dev"])
 
     assert result.exit_code == 0, result.output
-    assert commands == [
-        ([sys.executable, "-m", "pip", "install", "--editable", ".[dev]"], root)
-    ]
+    assert commands == [([sys.executable, "-m", "pip", "install", "--editable", ".[dev]"], root)]
+    assert steps == [("lint", root), ("rust", root, False)]
     assert "mindgames run" in result.output
 
 
@@ -166,6 +192,136 @@ def test_source_root_override_must_point_to_this_project(
 
     with pytest.raises(RuntimeError, match="not a Mind-Games interface checkout"):
         cli._find_source_root()
+
+
+def test_safe_lint_fixer_uses_ruff_without_unsafe_fixes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _source_root(tmp_path / "checkout")
+    commands = []
+    monkeypatch.setattr(cli, "_ensure_ruff", lambda _root: None)
+    monkeypatch.setattr(cli, "_run_command", lambda args, cwd: commands.append((args, cwd)))
+
+    cli._run_safe_lint_fixer(root)
+
+    assert commands == [
+        (
+            [
+                sys.executable,
+                "-m",
+                "ruff",
+                "check",
+                "--fix",
+                "--config",
+                "unsafe-fixes=false",
+                ".",
+            ],
+            root,
+        )
+    ]
+    assert "--unsafe-fixes" not in commands[0][0]
+
+
+def test_missing_ruff_is_installed_only_inside_a_virtual_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _source_root(tmp_path / "checkout")
+    availability = iter((False, True))
+    commands = []
+    monkeypatch.setattr(cli, "_ruff_is_available", lambda _root: next(availability))
+    monkeypatch.setattr(cli, "_is_virtual_environment", lambda: True)
+    monkeypatch.setattr(cli, "_run_command", lambda args, cwd: commands.append((args, cwd)))
+
+    cli._ensure_ruff(root)
+
+    assert commands == [([sys.executable, "-m", "pip", "install", "ruff>=0.9,<1"], root)]
+
+
+def test_missing_ruff_does_not_modify_system_python(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _source_root(tmp_path / "checkout")
+    monkeypatch.setattr(cli, "_ruff_is_available", lambda _root: False)
+    monkeypatch.setattr(cli, "_is_virtual_environment", lambda: False)
+    monkeypatch.setattr(
+        cli,
+        "_run_command",
+        lambda *_args, **_kwargs: pytest.fail("must not install Ruff into system Python"),
+    )
+
+    with pytest.raises(cli.typer.Exit):
+        cli._ensure_ruff(root)
+
+
+def test_finds_all_rust_manifests_but_skips_build_and_reference_directories(
+    tmp_path: Path,
+) -> None:
+    root = _source_root(tmp_path / "source" / "Team 6" / "src_code" / "interface")
+    manifests = [
+        root.parent / "pico_park" / "Cargo.toml",
+        root.parent / "another_game" / "Cargo.toml",
+    ]
+    for manifest in manifests:
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('[package]\nname = "test-game"\n', encoding="utf-8")
+    for ignored in (
+        root.parent / ".Inspirations" / "reference" / "Cargo.toml",
+        root.parent / "pico_park" / "target" / "nested" / "Cargo.toml",
+    ):
+        ignored.parent.mkdir(parents=True, exist_ok=True)
+        ignored.write_text('[package]\nname = "ignored"\n', encoding="utf-8")
+
+    assert cli._find_rust_manifests(root) == sorted(manifests)
+
+
+def test_builds_every_rust_manifest_with_profile_specific_cargo_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _source_root(tmp_path / "source" / "Team 6" / "src_code" / "interface")
+    manifests = [
+        root.parent / "game_a" / "Cargo.toml",
+        root.parent / "game_b" / "Cargo.toml",
+    ]
+    for manifest in manifests:
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('[package]\nname = "test-game"\n', encoding="utf-8")
+    commands = []
+    monkeypatch.setattr(
+        cli.shutil,
+        "which",
+        lambda name: "/toolchain/cargo" if name == "cargo" else None,
+    )
+    monkeypatch.setattr(cli, "_run_command", lambda args, cwd: commands.append((args, cwd)))
+
+    cli._build_rust_games(root, release=False)
+    cli._build_rust_games(root, release=True)
+
+    expected_debug = [
+        (
+            ["/toolchain/cargo", "build", "--all-targets", "--manifest-path", str(manifest)],
+            manifest.parent,
+        )
+        for manifest in manifests
+    ]
+    expected_release = [
+        (
+            [
+                "/toolchain/cargo",
+                "build",
+                "--all-targets",
+                "--manifest-path",
+                str(manifest),
+                "--release",
+            ],
+            manifest.parent,
+        )
+        for manifest in manifests
+    ]
+    assert commands == expected_debug + expected_release
 
 
 def test_help_lists_build_modes_and_regular_commands() -> None:

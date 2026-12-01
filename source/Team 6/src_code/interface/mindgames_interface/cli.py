@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.metadata
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -144,6 +145,114 @@ def _ensure_pip(working_directory: Path) -> None:
         raise typer.Exit(code=1)
 
 
+def _ruff_is_available(working_directory: Path) -> bool:
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "ruff", "--version"],
+            cwd=working_directory,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    except OSError:
+        return False
+    return result.returncode == 0
+
+
+def _configured_ruff_requirement(source_root: Path) -> str:
+    with (source_root / "pyproject.toml").open("rb") as stream:
+        project = tomllib.load(stream).get("project", {})
+    dev_dependencies = project.get("optional-dependencies", {}).get("dev", [])
+    for requirement in dev_dependencies:
+        if isinstance(requirement, str) and requirement.strip().lower().startswith("ruff"):
+            return requirement
+    raise RuntimeError("Ruff is not declared in the project's dev dependencies")
+
+
+def _ensure_ruff(source_root: Path) -> None:
+    if _ruff_is_available(source_root):
+        return
+    if not _is_virtual_environment():
+        typer.echo(
+            "Ruff is missing; refusing to install lint tools into system Python. "
+            "Use a Python virtual environment with the project's dev tools installed.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    try:
+        requirement = _configured_ruff_requirement(source_root)
+    except (OSError, RuntimeError, tomllib.TOMLDecodeError) as error:
+        typer.echo(f"Could not determine the configured Ruff requirement: {error}", err=True)
+        raise typer.Exit(code=1) from error
+
+    typer.echo(
+        "Ruff is missing; installing the configured lint tool in this virtual environment..."
+    )
+    _run_command(
+        [sys.executable, "-m", "pip", "install", requirement],
+        source_root,
+    )
+    if not _ruff_is_available(source_root):
+        typer.echo("Ruff installation completed but the tool is still unavailable.", err=True)
+        raise typer.Exit(code=1)
+
+
+def _run_safe_lint_fixer(source_root: Path) -> None:
+    _ensure_ruff(source_root)
+    typer.echo("Applying Ruff's safe lint fixes (unsafe fixes are not enabled)...")
+    _run_command(
+        [
+            sys.executable,
+            "-m",
+            "ruff",
+            "check",
+            "--fix",
+            "--config",
+            "unsafe-fixes=false",
+            ".",
+        ],
+        source_root,
+    )
+
+
+def _find_rust_manifests(source_root: Path) -> list[Path]:
+    source_code_root = source_root.parent
+    manifests: list[Path] = []
+    excluded_directories = {".git", ".Inspirations", ".venv", "target", "dist", "node_modules"}
+    for directory, child_directories, files in os.walk(source_code_root):
+        child_directories[:] = sorted(
+            name
+            for name in child_directories
+            if name not in excluded_directories and not name.startswith(".")
+        )
+        if "Cargo.toml" in files:
+            manifests.append(Path(directory) / "Cargo.toml")
+    return sorted(manifests)
+
+
+def _build_rust_games(source_root: Path, *, release: bool) -> None:
+    manifests = _find_rust_manifests(source_root)
+    if not manifests:
+        typer.echo(f"No Rust mini-game Cargo manifests found under {source_root.parent}.")
+        return
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        typer.echo(
+            f"Cargo is required to compile {len(manifests)} Rust mini-game(s); "
+            "install the Rust toolchain with rustup and retry.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    profile = "release" if release else "debug"
+    typer.echo(f"Compiling {len(manifests)} Rust mini-game(s) for the {profile} profile...")
+    for manifest in manifests:
+        arguments = [cargo, "build", "--all-targets", "--manifest-path", str(manifest)]
+        if release:
+            arguments.append("--release")
+        _run_command(arguments, manifest.parent)
+
+
 def _build_release_wheel() -> None:
     try:
         source_root = _find_source_root()
@@ -155,6 +264,8 @@ def _build_release_wheel() -> None:
 
     typer.echo(f"Building release wheel from {source_root}...")
     _ensure_pip(source_root)
+    _run_safe_lint_fixer(source_root)
+    _build_rust_games(source_root, release=True)
     _run_command(
         [
             sys.executable,
@@ -184,6 +295,8 @@ def _install_development_package() -> None:
         [sys.executable, "-m", "pip", "install", "--editable", ".[dev]"],
         source_root,
     )
+    _run_safe_lint_fixer(source_root)
+    _build_rust_games(source_root, release=False)
     typer.echo("Development install ready; launch the interface with `mindgames run`.")
 
 
@@ -191,13 +304,17 @@ def _install_development_package() -> None:
 def main(
     context: typer.Context,
     build: bool = typer.Option(
-        False, "--build", help="Build a release wheel from the source checkout."
+        False,
+        "--build",
+        help="Apply safe lint fixes, build Rust games in release mode, and build a wheel.",
     ),
     dev: bool = typer.Option(
-        False, "--dev", help="Install the source checkout in editable development mode."
+        False,
+        "--dev",
+        help="Install editable, apply safe lint fixes, and build Rust games in debug mode.",
     ),
 ) -> None:
-    """Launch the interface or select an explicit build workflow."""
+    """Launch the interface or select a lint, Rust-game, and package workflow."""
     if build and dev:
         raise typer.BadParameter("--build and --dev are mutually exclusive")
     if (build or dev) and context.invoked_subcommand is not None:
