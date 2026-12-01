@@ -4,9 +4,11 @@ import os
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import Property, QObject, QPointF, QUrl, Signal, Slot
+from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtTest import QTest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
@@ -108,25 +110,52 @@ class _EegStub(QObject):
 class _GamesStub(QObject):
     statusChanged = Signal()
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.launched: list[str] = []
+        self._running = False
+        self._available_games = [
+            {"id": "demo", "name": "Demo game"},
+            {"id": "second", "name": "Second game"},
+        ]
+
     @Property(str, notify=statusChanged)
     def status(self) -> str:
         return "No game running"
 
     @Property(bool, notify=statusChanged)
     def running(self) -> bool:
-        return False
+        return self._running
 
     @Property("QVariantList", notify=statusChanged)
     def availableGames(self) -> list[dict[str, str]]:
-        return [{"id": "demo", "name": "Demo game"}]
+        return self._available_games
+
+    def update_games(self, games: list[dict[str, str]]) -> None:
+        self._available_games = games
+        self.statusChanged.emit()
+
+    def set_running(self, running: bool) -> None:
+        self._running = running
+        self.statusChanged.emit()
 
     @Slot(str)
-    def launchGame(self, _game_id: str) -> None:
-        pass
+    def launchGame(self, game_id: str) -> None:
+        self.launched.append(game_id)
 
     @Slot()
     def stop(self) -> None:
         pass
+
+
+def _find_qml_item(root: QObject, object_name: str) -> QQuickItem | None:
+    pending = [root.contentItem()]
+    while pending:
+        item = pending.pop()
+        if item.objectName() == object_name:
+            return item
+        pending.extend(item.childItems())
+    return None
 
 
 @pytest.fixture(scope="module")
@@ -144,7 +173,7 @@ def qml_window():
     assert engine.rootObjects(), "Main.qml did not load"
     root = engine.rootObjects()[0]
     application.processEvents()
-    yield application, engine, root
+    yield application, engine, root, games
     root.close()
     engine.deleteLater()
     application.processEvents()
@@ -153,7 +182,11 @@ def qml_window():
 @pytest.mark.parametrize(
     ("button_name", "section", "required_controls"),
     [
-        ("playSectionButton", "play", ("gamePicker", "launchGameButton", "stopGameButton")),
+        (
+            "playSectionButton",
+            "play",
+            ("gameBannerRow",),
+        ),
         (
             "connectSectionButton",
             "connect",
@@ -175,18 +208,137 @@ def test_home_cards_open_their_sections_and_home_returns(
     section: str,
     required_controls: tuple[str, ...],
 ) -> None:
-    application, _engine, root = qml_window
+    application, _engine, root, _games = qml_window
     assert root.property("currentSection") == "home"
     assert root.findChild(QObject, button_name) is not None
 
     root.findChild(QObject, button_name).click()
+    QTest.qWait(300)
     application.processEvents()
 
     assert root.property("currentSection") == section
     for control_name in required_controls:
         assert root.findChild(QObject, control_name) is not None
+    if section == "play":
+        for game_id in ("demo", "second"):
+            assert _find_qml_item(root, f"gameBanner_{game_id}") is not None
 
     root.findChild(QObject, "homeButton").click()
+    QTest.qWait(300)
     application.processEvents()
     assert root.property("currentSection") == "home"
     assert root.findChild(QObject, "playSectionButton") is not None
+
+
+def test_game_banners_fill_row_and_launch_matching_game(qml_window) -> None:
+    application, _engine, root, games = qml_window
+    root.findChild(QObject, "playSectionButton").click()
+    QTest.qWait(300)
+    application.processEvents()
+
+    row = _find_qml_item(root, "gameBannerRow")
+    first = _find_qml_item(root, "gameBanner_demo")
+    second = _find_qml_item(root, "gameBanner_second")
+    assert row is not None and first is not None and second is not None
+    assert first.width() == pytest.approx(second.width(), abs=1)
+    assert first.width() + second.width() + 12 == pytest.approx(row.width(), abs=2)
+
+    first.click()
+    application.processEvents()
+    assert games.launched == ["demo"]
+
+    games.update_games(
+        [
+            *games.availableGames,
+            {"id": "third", "name": "Third game"},
+        ]
+    )
+    QTest.qWait(50)
+    application.processEvents()
+    banners = [
+        _find_qml_item(root, f"gameBanner_{game_id}")
+        for game_id in ("demo", "second", "third")
+    ]
+    assert all(banner is not None for banner in banners)
+    assert sum(banner.width() for banner in banners if banner is not None) + 24 == pytest.approx(
+        row.width(), abs=2
+    )
+
+    games.update_games([{"id": "single", "name": "One game"}])
+    QTest.qWait(50)
+    application.processEvents()
+    single = _find_qml_item(root, "gameBanner_single")
+    assert single is not None
+    assert single.width() == pytest.approx(row.width(), abs=2)
+
+    games.update_games(
+        [
+            {"id": "demo", "name": "Demo game"},
+            {"id": "second", "name": "Second game"},
+        ]
+    )
+    QTest.qWait(50)
+    application.processEvents()
+
+    root.findChild(QObject, "homeButton").click()
+    QTest.qWait(300)
+    application.processEvents()
+
+
+def test_hovering_game_banner_reveals_launch_prompt(qml_window) -> None:
+    application, _engine, root, _games = qml_window
+    root.show()
+    root.findChild(QObject, "playSectionButton").click()
+    QTest.qWait(300)
+    application.processEvents()
+    banner = _find_qml_item(root, "gameBanner_demo")
+    prompt = _find_qml_item(root, "launchPrompt_demo")
+    assert banner is not None and prompt is not None
+    assert banner.property("hoverEnabled") is True
+    assert prompt.opacity() == 0
+    if QGuiApplication.platformName() == "offscreen":
+        root.findChild(QObject, "homeButton").click()
+        QTest.qWait(300)
+        pytest.skip("Offscreen Qt cannot deliver native pointer-hover events")
+
+    root.requestActivate()
+    QTest.qWait(300)
+    center = banner.mapToScene(QPointF(banner.width() / 2, banner.height() / 2))
+    QCursor.setPos(root.mapToGlobal(center.toPoint()))
+    QTest.qWait(500)
+    application.processEvents()
+
+    assert prompt.opacity() == 1
+    root.findChild(QObject, "homeButton").click()
+    QTest.qWait(300)
+    application.processEvents()
+
+
+def test_empty_game_list_shows_empty_state_and_running_disables_banners(qml_window) -> None:
+    application, _engine, root, games = qml_window
+    root.findChild(QObject, "playSectionButton").click()
+    QTest.qWait(300)
+    application.processEvents()
+    first = _find_qml_item(root, "gameBanner_demo")
+    empty_state = _find_qml_item(root, "noGamesMessage")
+    assert first is not None and empty_state is not None
+
+    games.set_running(True)
+    application.processEvents()
+    assert first.property("enabled") is False
+
+    games.update_games([])
+    QTest.qWait(50)
+    application.processEvents()
+    assert empty_state.property("visible") is True
+
+    games.update_games(
+        [
+            {"id": "demo", "name": "Demo game"},
+            {"id": "second", "name": "Second game"},
+        ]
+    )
+    games.set_running(False)
+    root.findChild(QObject, "homeButton").click()
+    QTest.qWait(300)
+    application.processEvents()
