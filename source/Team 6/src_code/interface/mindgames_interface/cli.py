@@ -244,12 +244,16 @@ def _build_rust_games(source_root: Path, *, release: bool) -> None:
         )
         raise typer.Exit(code=1)
 
-    profile = "release" if release else "debug"
+    profile = "release" if release else "dev"
     typer.echo(f"Compiling {len(manifests)} Rust mini-game(s) for the {profile} profile...")
     for manifest in manifests:
         arguments = [cargo, "build", "--all-targets", "--manifest-path", str(manifest)]
         if release:
             arguments.append("--release")
+        else:
+            arguments.extend(("--profile", "dev", "--verbose"))
+        # Cargo keeps dev and release artifacts in separate target subdirectories;
+        # never clean them so unchanged builds remain cached across mode switches.
         _run_command(arguments, manifest.parent)
 
 
@@ -306,12 +310,12 @@ def main(
     build: bool = typer.Option(
         False,
         "--build",
-        help="Apply safe lint fixes, build Rust games in release mode, and build a wheel.",
+        help="Apply safe fixes, build optimized Rust games, and create a Python wheel.",
     ),
     dev: bool = typer.Option(
         False,
         "--dev",
-        help="Install editable, apply safe lint fixes, and build Rust games in debug mode.",
+        help="Install editable, apply safe fixes, and build Rust games in verbose debug mode.",
     ),
 ) -> None:
     """Launch the interface or select a lint, Rust-game, and package workflow."""

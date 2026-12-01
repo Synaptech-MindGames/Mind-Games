@@ -33,6 +33,15 @@ def test_pyproject_registers_mindgames_and_preserves_existing_command() -> None:
     assert scripts["mindgames-interface"] == "mindgames_interface.cli:app"
 
 
+def test_pico_park_declares_fast_debug_and_optimized_release_profiles() -> None:
+    manifest = Path(__file__).parents[2] / "pico_park" / "Cargo.toml"
+    with manifest.open("rb") as source:
+        profiles = tomllib.load(source)["profile"]
+
+    assert profiles["dev"] == {"opt-level": 0, "debug": True, "incremental": True}
+    assert profiles["release"] == {"opt-level": 3, "debug": False, "incremental": False}
+
+
 def test_build_mode_builds_release_wheel_without_running_application(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -302,7 +311,16 @@ def test_builds_every_rust_manifest_with_profile_specific_cargo_flags(
 
     expected_debug = [
         (
-            ["/toolchain/cargo", "build", "--all-targets", "--manifest-path", str(manifest)],
+            [
+                "/toolchain/cargo",
+                "build",
+                "--all-targets",
+                "--manifest-path",
+                str(manifest),
+                "--profile",
+                "dev",
+                "--verbose",
+            ],
             manifest.parent,
         )
         for manifest in manifests
