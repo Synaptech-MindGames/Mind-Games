@@ -11,7 +11,40 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication
 
 from .acquisition import EegController
-from .game_launcher import GameLauncher
+from .cli import _append_dev_error, _dev_error_log_path, _is_source_root
+from .game_launcher import GameErrorLogger, GameLauncher
+
+
+def _runtime_dev_error_log_path(module_file: Path) -> Path | None:
+    source_root = module_file.resolve().parents[1]
+    if not _is_source_root(source_root):
+        return None
+    return _dev_error_log_path(source_root)
+
+
+def _game_error_logger_for_path(error_log_path: Path | None) -> GameErrorLogger | None:
+    if error_log_path is None:
+        return None
+
+    def log_game_error(
+        command: list[str],
+        working_directory: Path,
+        detail: str,
+        return_code: int | None,
+        stdout: bytes,
+        stderr: bytes,
+    ) -> None:
+        _append_dev_error(
+            error_log_path,
+            command=command,
+            working_directory=working_directory,
+            detail=detail,
+            return_code=return_code,
+            stdout=stdout,
+            stderr=stderr,
+        )
+
+    return log_game_error
 
 
 def main() -> int:
@@ -20,7 +53,11 @@ def main() -> int:
     application.setApplicationName("Mind-Games Team 6 Interface")
     engine = QQmlApplicationEngine()
     eeg = EegController(engine)
-    games = GameLauncher(engine)
+    error_log_path = _runtime_dev_error_log_path(Path(__file__))
+    games = GameLauncher(
+        engine,
+        error_logger=_game_error_logger_for_path(error_log_path),
+    )
     engine.rootContext().setContextProperty("eeg", eeg)
     engine.rootContext().setContextProperty("games", games)
     eeg.snapshotAvailable.connect(games.publish_eeg)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,10 @@ from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
+
+import mindgames_interface.app as interface_app
+from mindgames_interface.game_launcher import GameLauncher
+from mindgames_interface.games.registry import GameDefinition
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
@@ -177,6 +182,56 @@ def qml_window():
     root.close()
     engine.deleteLater()
     application.processEvents()
+
+
+def test_clicking_pico_park_banner_persists_launch_error(qml_window, tmp_path: Path) -> None:
+    application, _engine, _root, _stub_games = qml_window
+    engine = QQmlApplicationEngine()
+    eeg = _EegStub()
+    games = GameLauncher(
+        engine,
+        error_logger=interface_app._game_error_logger_for_path(
+            tmp_path / "logs" / "dev-errors.log"
+        ),
+    )
+    games._games = (
+        GameDefinition(
+            "pico-park",
+            "Pico Park",
+            str(tmp_path / "missing-pico-park.exe"),
+            (),
+        ),
+    )
+    engine.rootContext().setContextProperty("eeg", eeg)
+    engine.rootContext().setContextProperty("games", games)
+    qml_path = Path(__file__).parents[1] / "mindgames_interface" / "qml" / "Main.qml"
+    engine.load(QUrl.fromLocalFile(str(qml_path)))
+    assert engine.rootObjects(), "Main.qml did not load"
+    root = engine.rootObjects()[0]
+    try:
+        application.processEvents()
+        root.findChild(QObject, "playSectionButton").click()
+        QTest.qWait(300)
+        application.processEvents()
+        banner = _find_qml_item(root, "gameBanner_pico-park")
+        assert banner is not None
+        banner.click()
+
+        deadline = time.monotonic() + 5
+        while not games.status.startswith("Game process error:") and time.monotonic() < deadline:
+            application.processEvents()
+            QTest.qWait(10)
+        assert games.status.startswith("Game process error:")
+    finally:
+        games.stop()
+        root.close()
+        engine.deleteLater()
+        application.processEvents()
+
+    log = (tmp_path / "logs" / "dev-errors.log").read_text(encoding="utf-8")
+    assert "Game Pico Park (pico-park): process error" in log
+    assert "FailedToStart" in log
+    assert "missing-pico-park.exe" in log
 
 
 @pytest.mark.parametrize(
