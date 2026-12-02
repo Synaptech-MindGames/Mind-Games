@@ -8,7 +8,7 @@ A local Rust/Bevy co-op platformer using Bevy 0.20.1, Avian2D 0.8, and Leafwing 
 
 The runtime implements source-level terrain and hazards, crates, keys and exits, pressure plates, levers, linked gates, moving platforms, one-way drop-through, teammate carry/throw, and a 44-pixel chain-rope constraint with the reference's curved slack tether. Terrain, characters, keys, crates, switches, gates, platforms, doors, and backdrop are rasterized procedurally from the reference drawing rules; no reference image files are copied. `THIRD_PARTY_NOTICES.md` records the reference project's MIT attribution and license.
 
-This is not yet frame-for-frame parity: the Rust movement/collision model is the existing Avian2D platformer, holding DOWN disables one-way colliders globally, linked gates switch open immediately, keys are collected automatically rather than carried/dropped, and the rope constraint is an approximate positional solver. The reference stages are designed for at least two players, although the launcher accepts `--players 1` through `--players 4`. Graphics and usability have not had a graphical playthrough.
+This is not yet frame-for-frame parity: the Rust movement/collision model is the existing Avian2D platformer, holding DOWN disables one-way colliders globally, linked gates switch open immediately, keys use Avian2D physics instead of the source's per-tick simulation, and the rope constraint is an approximate positional solver. Reference keys can be picked up and dropped with the interact control, and must be brought to the exit. The reference stages are designed for at least two players, although the launcher accepts `--players 1` through `--players 4`. Graphics and usability have not had a graphical playthrough.
 
 ## Build and run
 

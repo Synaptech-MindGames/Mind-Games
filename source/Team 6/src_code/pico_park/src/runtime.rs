@@ -95,6 +95,7 @@ struct PlayerMotorState(JumpAssistState);
 #[derive(Component)]
 struct CarryState {
     carrying: Option<Entity>,
+    has_key: bool,
     facing: i8,
 }
 
@@ -102,6 +103,7 @@ impl Default for CarryState {
     fn default() -> Self {
         Self {
             carrying: None,
+            has_key: false,
             facing: 1,
         }
     }
@@ -176,7 +178,12 @@ struct Hazard {
 }
 
 #[derive(Component)]
-struct KeyItem;
+struct KeyItem {
+    reference: bool,
+    spawn_position: Vec2,
+    held_by: Option<Entity>,
+    delivered: bool,
+}
 
 #[derive(Component, Clone, Copy)]
 struct GoalDoor {
@@ -610,9 +617,15 @@ fn spawn_key(
     sprites: &GameSprites,
     size: Vec2,
 ) {
+    let is_reference_key = size == Vec2::new(10.0, 12.0);
     let mut key = commands.spawn((
         LevelObject,
-        KeyItem,
+        KeyItem {
+            reference: is_reference_key,
+            spawn_position: position,
+            held_by: None,
+            delivered: false,
+        },
         Visibility::Inherited,
         FloatingKey {
             base_y: position.y,
@@ -620,8 +633,16 @@ fn spawn_key(
         },
         Transform::from_xyz(position.x, position.y, 1.0),
     ));
+    if is_reference_key {
+        key.insert((
+            RigidBody::Dynamic,
+            Collider::rectangle(size.x, size.y),
+            LinearVelocity::default(),
+            Friction::new(0.4),
+            Restitution::new(0.0),
+        ));
+    }
     if !headless {
-        let is_reference_key = size == Vec2::new(10.0, 12.0);
         let image = if is_reference_key {
             sprites.reference_key.as_ref().or(sprites.key.as_ref())
         } else {
@@ -1515,19 +1536,32 @@ fn update_reference_mechanics(
             Entity,
             &Transform,
             &mut PlayerInputState,
-            Option<&CarryState>,
+            Option<&mut CarryState>,
         ),
         With<Player>,
     >,
-    crates: Query<&Transform, With<ReferenceCrate>>,
-    mut switches: Query<(
-        &Transform,
-        &mut SwitchState,
-        Option<&PressurePlate>,
-        Option<&Lever>,
-        Option<&mut Sprite>,
-    )>,
-    mut gates: Query<(Entity, &mut GateState, &mut Visibility)>,
+    mut keys: Query<
+        (
+            Entity,
+            &mut KeyItem,
+            &mut Transform,
+            &mut Visibility,
+            &mut FloatingKey,
+        ),
+        Without<Player>,
+    >,
+    crates: Query<&Transform, (With<ReferenceCrate>, Without<KeyItem>)>,
+    mut switches: Query<
+        (
+            &Transform,
+            &mut SwitchState,
+            Option<&PressurePlate>,
+            Option<&Lever>,
+            Option<&mut Sprite>,
+        ),
+        Without<KeyItem>,
+    >,
+    mut gates: Query<(Entity, &mut GateState, &mut Visibility), Without<KeyItem>>,
     one_way_platforms: Query<Entity, With<OneWayPlatform>>,
 ) {
     let level = &LEVELS[progress.level_index.min(LEVELS.len() - 1)];
@@ -1538,11 +1572,68 @@ fn update_reference_mechanics(
     let mut player_positions = Vec::new();
     let mut interact_positions = Vec::new();
     let mut any_drop_through = false;
-    for (entity, transform, input, carry) in &mut players {
+    for (entity, transform, mut input, mut carry) in &mut players {
         let position = transform.translation.truncate();
+        if input.interact_pressed
+            && let Some(carry) = carry.as_deref_mut()
+            && carry.carrying.is_none()
+        {
+            if carry.has_key {
+                if let Some((
+                    key_entity,
+                    mut key,
+                    mut key_transform,
+                    mut visibility,
+                    mut floating,
+                )) = keys.iter_mut().find(|(_, key, ..)| {
+                    key.reference && key.held_by == Some(entity) && !key.delivered
+                }) {
+                    key.held_by = None;
+                    let facing = f32::from(carry.facing);
+                    let drop_position = position + Vec2::new(facing * 8.0, 2.0);
+                    key_transform.translation.x = drop_position.x;
+                    key_transform.translation.y = drop_position.y;
+                    key_transform.translation.z = 1.0;
+                    floating.base_y = drop_position.y;
+                    *visibility = Visibility::Inherited;
+                    commands
+                        .entity(key_entity)
+                        .insert(RigidBody::Dynamic)
+                        .remove::<Sensor>()
+                        .remove::<ColliderDisabled>()
+                        .insert(LinearVelocity(Vec2::new(facing * 90.0, 120.0)));
+                }
+                carry.has_key = false;
+                input.interact_pressed = false;
+            } else if let Some((key_entity, mut key, _, _, _)) =
+                keys.iter_mut().find(|(_, key, key_transform, ..)| {
+                    key.reference
+                        && !key.delivered
+                        && key.held_by.is_none()
+                        && rectangles_overlap(
+                            position,
+                            Vec2::new(PLAYER_SIZE.x + 20.0, PLAYER_SIZE.y + 20.0),
+                            key_transform.translation.truncate(),
+                            Vec2::new(10.0, 12.0),
+                        )
+                })
+            {
+                key.held_by = Some(entity);
+                carry.has_key = true;
+                input.interact_pressed = false;
+                commands
+                    .entity(key_entity)
+                    .insert((RigidBody::Kinematic, Sensor, LinearVelocity(Vec2::ZERO)))
+                    .remove::<ColliderDisabled>();
+            }
+        }
         player_positions.push(position);
         if input.interact_pressed {
-            interact_positions.push((entity, position, carry.and_then(|carry| carry.carrying)));
+            interact_positions.push((
+                entity,
+                position,
+                carry.as_deref().and_then(|carry| carry.carrying),
+            ));
         }
         any_drop_through |= input.drop_through;
     }
@@ -1721,7 +1812,6 @@ fn update_reference_carry(
             released_targets.push(target);
             continue;
         }
-
         let candidate = snapshots
             .iter()
             .filter(|(other, position, _, carrying, carried_by)| {
@@ -1831,8 +1921,25 @@ fn source_rope_point(start: Vec2, end: Vec2, amount: f32) -> Vec2 {
     start * inverse * inverse + control * (2.0 * inverse * amount) + end * amount * amount
 }
 
-fn animate_key(time: Res<Time>, mut keys: Query<(&FloatingKey, &mut Transform)>) {
-    for (animation, mut transform) in &mut keys {
+fn animate_key(
+    time: Res<Time>,
+    players: Query<&Transform, With<Player>>,
+    mut keys: Query<(&KeyItem, &FloatingKey, &mut Transform), Without<Player>>,
+) {
+    for (key, animation, mut transform) in &mut keys {
+        if key.delivered {
+            continue;
+        }
+        if key.reference {
+            if let Some(owner) = key.held_by.and_then(|owner| players.get(owner).ok()) {
+                transform.translation =
+                    owner.translation + Vec3::new(0.0, PLAYER_SIZE.y * 0.75, 0.25);
+            } else {
+                transform.translation.y = animation.base_y;
+            }
+            transform.rotation = Quat::IDENTITY;
+            continue;
+        }
         let wave = time.elapsed_secs() * 2.4 + animation.phase;
         transform.translation.y = animation.base_y + wave.sin() * 4.0;
         transform.rotation = Quat::from_rotation_z(wave.cos() * 0.045);
@@ -2009,7 +2116,16 @@ fn restart_game(
         Option<&mut CarryState>,
         Option<&CarriedBy>,
     )>,
-    mut key_visibility: Query<&mut Visibility, With<KeyItem>>,
+    mut key_items: Query<
+        (
+            Entity,
+            &mut KeyItem,
+            &mut Transform,
+            &mut Visibility,
+            &mut FloatingKey,
+        ),
+        Without<Player>,
+    >,
     mut door_sprites: Query<&mut Sprite, With<GoalDoor>>,
 ) {
     if !progress.started || !keyboard.just_pressed(KeyCode::KeyR) {
@@ -2038,6 +2154,7 @@ fn restart_game(
     {
         if let Some(mut carry) = carry {
             carry.carrying = None;
+            carry.has_key = false;
         }
         if carried_by.is_some() {
             commands.entity(entity).remove::<CarriedBy>();
@@ -2061,8 +2178,19 @@ fn restart_game(
         commands.entity(entity).remove::<ColliderDisabled>();
         *visibility = Visibility::Inherited;
     }
-    for mut visibility in &mut key_visibility {
+    for (entity, mut key, mut transform, mut visibility, mut animation) in &mut key_items {
+        key.held_by = None;
+        key.delivered = false;
+        transform.translation = key.spawn_position.extend(1.0);
+        animation.base_y = key.spawn_position.y;
         *visibility = Visibility::Inherited;
+        if key.reference {
+            commands
+                .entity(entity)
+                .insert((RigidBody::Dynamic, LinearVelocity::default()))
+                .remove::<Sensor>()
+                .remove::<ColliderDisabled>();
+        }
     }
     for mut sprite in &mut door_sprites {
         sprite.color = Color::srgb(0.75, 0.24, 0.34);
@@ -2070,26 +2198,66 @@ fn restart_game(
 }
 
 fn collect_key(
+    mut commands: Commands,
     mut progress: ResMut<GameProgress>,
-    players: Query<&Transform, With<Player>>,
-    mut key_items: Query<(&Transform, &mut Visibility), With<KeyItem>>,
+    mut players: Query<(Entity, &Transform, Option<&mut CarryState>), With<Player>>,
+    mut key_items: Query<(Entity, &mut KeyItem, &Transform, &mut Visibility), Without<Player>>,
+    goals: Query<(&Transform, &GoalDoor)>,
 ) {
     if !progress.started || progress.paused || progress.key_collected || progress.won {
         return;
     }
-    let player_positions: Vec<Vec2> = players
-        .iter()
-        .map(|player| player.translation.truncate())
-        .collect();
-    for (key_transform, mut visibility) in &mut key_items {
-        if player_positions
-            .iter()
-            .any(|player| can_pick_up_key(*player, key_transform.translation.truncate()))
-        {
+    if LEVELS[progress.level_index.min(LEVELS.len() - 1)]
+        .reference
+        .is_some()
+    {
+        let Some((goal_transform, goal_door)) = goals.iter().next() else {
+            return;
+        };
+        let goal_position = goal_transform.translation.truncate();
+        for (key_entity, mut key, key_transform, mut visibility) in &mut key_items {
+            if !key.reference
+                || key.delivered
+                || !rectangles_overlap(
+                    key_transform.translation.truncate(),
+                    Vec2::new(10.0, 12.0),
+                    goal_position,
+                    goal_door.size,
+                )
+            {
+                continue;
+            }
+            key.delivered = true;
+            commands.entity(key_entity).insert(ColliderDisabled);
+            if let Some(owner) = key.held_by.take()
+                && let Ok((_, _, Some(mut carry))) = players.get_mut(owner)
+            {
+                carry.has_key = false;
+            }
             progress.key_collected = true;
             *visibility = Visibility::Hidden;
             return;
         }
+        return;
+    }
+
+    let player_positions: Vec<Vec2> = players
+        .iter()
+        .map(|(_, player, _)| player.translation.truncate())
+        .collect();
+    for (_, mut key, key_transform, mut visibility) in &mut key_items {
+        if key.reference
+            || key.delivered
+            || !player_positions
+                .iter()
+                .any(|player| can_pick_up_key(*player, key_transform.translation.truncate()))
+        {
+            continue;
+        }
+        key.delivered = true;
+        progress.key_collected = true;
+        *visibility = Visibility::Hidden;
+        return;
     }
 }
 
@@ -2219,6 +2387,7 @@ fn advance_level(
         }
         if let Some(mut carry) = carry {
             carry.carrying = None;
+            carry.has_key = false;
         }
         if carried_by.is_some() {
             commands.entity(entity).remove::<CarriedBy>();
@@ -2858,7 +3027,23 @@ mod tests {
                 },
             ))
             .id();
-        let key = app.world_mut().spawn((KeyItem, Visibility::Hidden)).id();
+        let key = app
+            .world_mut()
+            .spawn((
+                KeyItem {
+                    reference: false,
+                    spawn_position: Vec2::ZERO,
+                    held_by: None,
+                    delivered: false,
+                },
+                Visibility::Hidden,
+                FloatingKey {
+                    base_y: 0.0,
+                    phase: 0.0,
+                },
+                Transform::from_xyz(0.0, 0.0, 1.0),
+            ))
+            .id();
         let door = app
             .world_mut()
             .spawn((
@@ -3203,6 +3388,137 @@ mod tests {
         let thrown_velocity = app.world().get::<LinearVelocity>(carried).unwrap().0;
         assert!(thrown_velocity.x > 0.0);
         assert!(thrown_velocity.y > 0.0);
+    }
+
+    #[test]
+    fn reference_key_can_be_picked_up_and_dropped_with_interact() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(GameProgress {
+                started: true,
+                level_index: 0,
+                ..default()
+            })
+            .insert_resource(GameSprites::default())
+            .add_systems(
+                Update,
+                (update_reference_mechanics, update_reference_carry).chain(),
+            );
+        let player = app
+            .world_mut()
+            .spawn((
+                Player {
+                    spawn: Vec2::ZERO,
+                    slot: 0,
+                    control: PlayerControl::Keyboard,
+                },
+                CarryState::default(),
+                PlayerInputState {
+                    interact_pressed: true,
+                    ..default()
+                },
+                Transform::from_xyz(0.0, 0.0, 2.0),
+                LinearVelocity::default(),
+            ))
+            .id();
+        let key = app
+            .world_mut()
+            .spawn((
+                KeyItem {
+                    reference: true,
+                    spawn_position: Vec2::ZERO,
+                    held_by: None,
+                    delivered: false,
+                },
+                Visibility::Inherited,
+                FloatingKey {
+                    base_y: 0.0,
+                    phase: 0.0,
+                },
+                Transform::from_xyz(0.0, 0.0, 1.0),
+            ))
+            .id();
+
+        app.update();
+        assert!(app.world().get::<CarryState>(player).unwrap().has_key);
+        assert_eq!(
+            app.world().get::<KeyItem>(key).unwrap().held_by,
+            Some(player)
+        );
+
+        app.world_mut()
+            .get_mut::<PlayerInputState>(player)
+            .unwrap()
+            .interact_pressed = true;
+        app.update();
+        assert!(!app.world().get::<CarryState>(player).unwrap().has_key);
+        assert_eq!(app.world().get::<KeyItem>(key).unwrap().held_by, None);
+        assert_eq!(
+            app.world()
+                .get::<Transform>(key)
+                .unwrap()
+                .translation
+                .truncate(),
+            Vec2::new(8.0, 2.0)
+        );
+    }
+
+    #[test]
+    fn delivering_a_reference_key_inside_the_door_unlocks_the_goal() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(GameProgress {
+                started: true,
+                level_index: 0,
+                ..default()
+            })
+            .add_systems(Update, collect_key);
+        let player = app
+            .world_mut()
+            .spawn((
+                Player {
+                    spawn: Vec2::ZERO,
+                    slot: 0,
+                    control: PlayerControl::Keyboard,
+                },
+                CarryState {
+                    has_key: true,
+                    ..default()
+                },
+                Transform::from_xyz(0.0, 0.0, 2.0),
+            ))
+            .id();
+        let key = app
+            .world_mut()
+            .spawn((
+                KeyItem {
+                    reference: true,
+                    spawn_position: Vec2::ZERO,
+                    held_by: Some(player),
+                    delivered: false,
+                },
+                Visibility::Inherited,
+                Transform::from_xyz(0.0, 0.0, 1.0),
+            ))
+            .id();
+        app.world_mut().spawn((
+            GoalDoor {
+                size: Vec2::splat(32.0),
+                links: &[],
+            },
+            Transform::from_xyz(0.0, 0.0, 0.5),
+        ));
+
+        app.update();
+
+        assert!(app.world().resource::<GameProgress>().key_collected);
+        assert!(!app.world().get::<CarryState>(player).unwrap().has_key);
+        assert!(app.world().get::<KeyItem>(key).unwrap().delivered);
+        assert_eq!(app.world().get::<KeyItem>(key).unwrap().held_by, None);
+        assert_eq!(
+            app.world().get::<Visibility>(key).unwrap(),
+            &Visibility::Hidden
+        );
     }
 
     #[test]
