@@ -1,11 +1,8 @@
 [
   {
-    "id": "protocol-demo",
-    "name": "Protocol demo (no gameplay)",
-    "program": "{python}",
-    "args": [
-      "-m",
-      "mindgames_interface.games.protocol_demo"
-    ]
+    "id": "pico-park",
+    "name": "Pico Park",
+    "program": "mindgames-pico-park",
+    "args": []
   }
 ]

@@ -27,15 +27,38 @@ python -m pipx ensurepath  # run once; reopen the terminal if PATH changed
 python -m pipx install --editable ".[dev]"
 ```
 
+For one-step setup from `source/Team 6/src_code`, use the invocation for your shell:
+
+```powershell
+# PowerShell: dot-source to refresh this active session's PATH
+. .\install_mindgames.ps1
+# Or refresh PATH after installation without reinstalling:
+. .\install_mindgames.ps1 -RefreshPathOnly
+```
+
+```bat
+:: CMD (run in the same cmd.exe session to keep its PATH refreshed)
+install_mindgames.bat
+```
+
+```sh
+# macOS Bash/Zsh: source from src_code to refresh this active shell
+source ./install_mindgames.sh
+```
+
+Each installer uses pipx, adds pipx's app directory to the persistent user `PATH`, and runs `mindgames --build`. Python 3.13 is required. A child `.bat` cannot change its parent PowerShell process environment, so use the dot-sourced `.ps1` wrapper in PowerShell. Running the `.sh` as a child updates the persistent shell configuration, but sourcing it is required to update the current shell immediately.
+
 The `mindgames` console command (also available as `mindgames-interface`) is installed into the active environment's scripts directory; activate the virtual environment before using it. The `pipx` setup above places it on your user `PATH`. A bare `mindgames` launches the interface; `mindgames run` is explicit, and `mindgames doctor` checks Python dependencies and discovers LSL EEG streams.
 
-`mindgames --build` builds a release wheel into `dist/` from the detected source checkout. `mindgames --dev` installs the checkout editable with developer tools into the command's Python environment; it does not launch the UI. Both modes can locate the checkout from the current directory or `MINDGAMES_SOURCE_ROOT`. After the development install, use `mindgames run` to launch the interface.
+`mindgames --dev` installs the checkout editable with developer tools, applies Ruff's safe lint fixes, compiles every Cargo project under `source/Team 6/src_code` with the fast development profile (`opt-level=0`, debug info, incremental compilation, and verbose Cargo logs), and installs `mindgames-pico-park` into Cargo's user binary directory using the dev profile. It does not launch the UI. `mindgames --build` applies the same safe lint fixes, compiles those Rust projects with the optimized release profile (`opt-level=3`), installs the optimized Pico Park executable into Cargo's user binary directory, then builds a Python release wheel into `dist/`. Cargo keeps debug and release artifacts in separate `target/debug` and `target/release` directories and does not clean them between modes, so unchanged release artifacts are reused after `--dev`; the wheel packaging step still runs on `--build`. Keep Cargo's bin directory on `PATH` so the interface can resolve the installed game. Ruff runs as `ruff check --fix` with `unsafe-fixes=false`, and any source changes it makes are retained in the checkout. Both modes can locate the checkout from the current directory or `MINDGAMES_SOURCE_ROOT`. If pip is missing inside a virtual environment (including a pipx environment), either mode restores the bundled pip using `ensurepip`; it does not bootstrap pip into a system Python. `--build` installs the project's configured Ruff tool only inside an isolated virtual environment if it is missing; it refuses to install tools into system Python. The Rust builds require Cargo on `PATH`. After the development install, use `mindgames run` to launch the interface. When a `--dev` step fails, its command, exit code, and stdout/stderr are appended to `logs/dev-errors.log` in the interface checkout; both streams remain visible in the terminal while the command runs. When the editable development interface runs, game launch failures and nonzero exits are appended to the same log with the command, game identity, exit code when available, and up to 64 KiB of recent output from each stream. Packaged installs do not enable this runtime game logging. Repeated development failures are retained; `mindgames --build` truncates only this file before beginning the release build.
+
+Build workflow progress is colored on interactive terminals. Cargo and Ruff output keep their colors in both modes; `NO_COLOR=1` disables colors, and `FORCE_COLOR=1` forces them when output is redirected. ANSI color codes are stripped from saved development-error logs.
 
 ## Try it without a headset
 
-Choose **Replay CSV** and select `../S1R1I1_1.csv`. The replay reader accepts a header followed by either 16 channel columns or a sample-index column plus 16 channels. It plays at the file's configured sample rate (125 Hz by default). This is a transport/UI smoke test, not a validation of a focus classifier.
+From the home screen, choose **Connect**, then **Choose CSV replay** and select `../S1R1I1_1.csv`. Choose **Review** to inspect the replayed waveform and signal summaries. The replay reader accepts a header followed by either 16 channel columns or a sample-index column plus 16 channels. It plays at the file's configured sample rate (125 Hz by default). This is a transport/UI smoke test, not a validation of a focus classifier.
 
-To exercise BrainFlow without a headset, enter board ID `-1` and select **Connect BrainFlow**; this uses BrainFlow's Synthetic Board and does not represent real EEG. For hardware, enter the board ID listed by BrainFlow and its optional serial port. Device-specific connection parameters must match that board's BrainFlow configuration.
+To exercise BrainFlow without a headset, choose **Connect**, enter board ID `-1`, and select **Connect BrainFlow**; this uses BrainFlow's Synthetic Board and does not represent real EEG. For hardware, enter the board ID listed by BrainFlow and its optional serial port. Device-specific connection parameters must match that board's BrainFlow configuration. Choose **Play** to select and launch a mini-game.
 
 For the current prototype's LSL input, publish a Lab Streaming Layer stream with content type `EEG`. The interface connects automatically if exactly one EEG stream is present. If several are visible, enter the exact stream name first. LSL clock synchronization is applied to timestamps; an irregular/unspecified sample rate is displayed but is not used for frequency or rolling-window task features.
 
@@ -56,6 +79,10 @@ The target feature registry selects task-specific features, electrodes, frequenc
 ## Mini-game boundary
 
 The interface-to-game channel uses loopback TCP + version-1 MessagePack. The interface starts registered child processes with Qt `QProcess`. Add a Python or Rust game to `mindgames_interface/games.json` using a `program` and an argument array; `{python}` selects the current interpreter, while executable paths may be absolute or relative to the interface directory. Optional `working_directory` is also relative to that directory. The launcher passes the loopback endpoint in `MINDGAMES_HOST` and `MINDGAMES_PORT` plus a one-time `MINDGAMES_TOKEN`. Games first send a version-1 MessagePack `hello` frame with that token. Frames use a four-byte unsigned big-endian payload length followed by one MessagePack map. Version 1 EEG messages contain a timestamp, sample count/rate, latest channel values, normalized band powers, and a transport-validity label. A separate version-1 `task_action` frame carries the task, source, timestamp, action, confidence, status, and abstention reason. It is forwarded only when application code configures a task; the default app has no task or model configured, and games should treat `noop`/`abstained` as a neutral fallback. The target protocol supports games choosing raw EEG, processed features, interpreted actions, or a combination. Arguments are passed directly to `QProcess`; no shell command is used. The protocol smoke-test client is `mindgames_interface.games.protocol_demo`.
+
+On the **Play** screen, each registered game appears as a responsive banner. Hover to reveal **Launch**, then click anywhere on the banner to start that game.
+
+**Pico Park** is the single game registered in the launcher and starts as `mindgames-pico-park` with no mode-specific launch arguments. Both `mindgames --dev` and `mindgames --build` compile and install it automatically; for a manual fallback, run `cargo install --path .` from `../pico_park`. Ensure Cargo's bin directory is on `PATH` before launching the interface. After launch, choose **Keyboard** or **BCI controls** inside the game (or press `K` or `B`); hand tracking is not available yet. Keyboard stays local and does not connect to the EEG interface; BCI selection opens the authenticated bridge. The current interface has no configured classifier/usable-quality evidence, so BCI controls stay neutral until the interface emits validated task actions. `cargo test` runs gameplay/protocol and subprocess launch smoke tests; `cargo run -- --smoke-test` checks headless setup and uses the authenticated handshake when the interface endpoint environment is present. See `../docs/pico_park.md` for the mode mapping and explicit LAN/hand-tracking limitations.
 
 The interface sends a connected game only the latest channel sample, not the raw recording history. Raw EEG recording is off by default: the user must choose a new local CSV destination and confirm that every participant consented before connecting. A successful session records source samples and timestamps before any processing, flushes each chunk, and creates files exclusively so existing files are never overwritten. The plaintext EEG CSV contains no participant identity or task labels and is sensitive data. While recording, the operator can add a separate `<stem>.events.csv` sidecar with normalized labels and the latest source-sample timestamp. The sidecar opens on the first marker and refuses overwrites; a collision is reported and does not stop raw capture. Markers reflect operator annotations at the latest sample delivered to the UI, not exact click times or verified ground truth. If consent, destination, or raw-file creation is unavailable, acquisition does not silently continue as an unrecorded requested session. SQLite continues to store only local session start/end metadata and source labels under the current user's application-data directory, and does not link the CSV to participant identity.
 

@@ -1,0 +1,28 @@
+[package]
+name = "mindgames-pico-park"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+description = "A cooperative 2D platform game for the Mind-Games EEG interface"
+license = "MIT"
+
+[dependencies]
+avian2d = { version = "0.8.0", default-features = false, features = ["2d", "parry-f32"] }
+bevy = { version = "0.20.1", default-features = false, features = ["2d", "ui"] }
+leafwing-input-manager = { version = "0.22.0", default-features = false, features = ["keyboard"] }
+rmp-serde = "1.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+proptest = "1.12.0"
+
+[profile.dev]
+opt-level = 0
+debug = true
+incremental = true
+
+[profile.release]
+opt-level = 3
+debug = false
+incremental = false
