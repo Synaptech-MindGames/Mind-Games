@@ -1,6 +1,14 @@
-# Mind-Games co-op park
+# Mind-Games Pico Park
 
-A local 2D co-op platform game with four authored stages, built with Rust, Bevy 0.20.1, Avian2D 0.8, and Leafwing Input Manager 0.22.
+A local Rust/Bevy co-op platformer using Bevy 0.20.1, Avian2D 0.8, and Leafwing Input Manager 0.22.
+
+## Reference port
+
+`src/levels.rs` contains the eight authored Pico Park Online stages in source order: First Steps, Key Bearer, Pressure, Throw Me, Elevator, The Long Drop, Split Paths, and Chain Gang. Their tile grids, spawn/key/door locations, switch wiring, one-way surfaces, moving-platform paths, and rope metadata are represented in Rust. The original Blink Reversal stage remains as a ninth stage.
+
+The runtime implements source-level terrain and hazards, crates, keys and exits, pressure plates, levers, linked gates, moving platforms, one-way drop-through, teammate carry/throw, and a 44-pixel chain-rope constraint with the reference's curved slack tether. Terrain, characters, keys, crates, switches, gates, platforms, doors, and backdrop are rasterized procedurally from the reference drawing rules; no reference image files are copied. `THIRD_PARTY_NOTICES.md` records the reference project's MIT attribution and license.
+
+This is not yet frame-for-frame parity: the Rust movement/collision model is the existing Avian2D platformer, holding DOWN disables one-way colliders globally, linked gates switch open immediately, keys are collected automatically rather than carried/dropped, and the rope constraint is an approximate positional solver. The reference stages are designed for at least two players, although the launcher accepts `--players 1` through `--players 4`. Graphics and usability have not had a graphical playthrough.
 
 ## Build and run
 
@@ -8,23 +16,22 @@ Install a Rust toolchain compatible with Bevy 0.20.1, then run from this directo
 
 ```sh
 cargo run --release
-cargo test
+cargo test --all-targets
 cargo run -- --smoke-test
 ```
 
 Keyboard controls:
 
-- Player 1: `A` / `D` to move, `Space` to jump.
-- Player 2: left/right arrows to move, right `Shift` to jump.
-- Player 3: `J` / `L` to move, `I` to jump.
-- Player 4: numpad `4` / `6` to move, numpad `8` to jump.
-- `Escape` pauses or resumes; `R` restarts the current level, including while paused.
-- `N` advances after every active player reaches the unlocked exit; after the final stage, it returns to the first.
+- Player 1: `A`/`D` or left/right arrows to move; `Space` or up arrow to jump; `S` to drop through one-way surfaces; `E`, `F`, or either Shift key to grab/throw.
+- Player 2: `J`/`L` to move, `I` to jump, `K` to drop through, `U`, `H`, or `O` to grab/throw.
+- Player 3: `Z`/`C` to move, `X` to jump, `V` to drop through, `B` to grab/throw.
+- Player 4: numpad `4`/`6` to move, `8` to jump, `5` to drop through, `7` to grab/throw.
+- `Escape` pauses or resumes; `R` restarts; `N` advances after the team reaches an unlocked exit.
 
-The authored stages are defined in `src/levels.rs`: First Steps introduces platform traversal, Tandem Rise puts the key on a high ledge that encourages player stacking, Switchback adds a spike hazard, and Blink Reversal puts the key on a ceiling route. In Blink Reversal, each accepted BCI `jump` task-action pulse flips gravity only while BCI mode is selected and the interface is connected; keyboard mode and disconnection keep the switch locked. The BCI-controlled player's jump action is reserved for flipping gravity, while keyboard teammates can still jump relative to the current gravity. Grounding, variable jump assistance, and out-of-bounds recovery account for either gravity direction. Pauses consume pending pulses; restart, leaving the stage, or disconnecting restores downward gravity. All players must collect the key and regroup at the exit. Falling or touching spikes returns a player to their stage spawn. The fixed-step movement motor uses acceleration, a speed cap, ground/air friction, jump buffering, coyote time, variable-height jumps, and Avian contact-based grounding. `--players` accepts 1–4.
+## Interface and BCI
 
-`src/visuals.rs` builds original pixel-art player, terrain, key, hazard, exit, and starfield images at runtime; no third-party art is bundled. The characters use four team colors with facing and jump-pose feedback, keys float, and exits change color when unlocked. A responsive mode-selection panel, level/objective HUD, and pause overlay provide controls and current BCI-neutral status. The orthographic camera maintains a minimum world view as the window aspect ratio changes.
+The Team 6 interface registers **Pico Park** and launches `mindgames-pico-park` without input-mode arguments. Choose Keyboard or BCI controls in the game menu; the simulation remains paused until selection. Keyboard mode stays local. BCI mode connects through the launcher's authenticated loopback TCP + version-1 MessagePack protocol. Only valid, fresh, emitted `task_action` messages for task `pico-park` with actions `move_left`, `move_right`, or `jump` are accepted. EEG snapshots, abstentions, `noop`, malformed/stale input, unknown actions, and disconnects remain neutral.
 
-The Team 6 interface registers one `Pico Park` game and launches `mindgames-pico-park` without input-mode arguments. Install it with `cargo install --path .` from this directory, and ensure Cargo's bin directory is on `PATH`. After launch, choose **Keyboard** or **BCI controls** in the game menu (or press `K` or `B`). The simulation stays paused until a mode is chosen, while the menu remains responsive. Keyboard mode stays local and does not connect to the EEG interface. BCI mode connects using the launcher's `MINDGAMES_HOST`, `MINDGAMES_PORT`, and one-time `MINDGAMES_TOKEN`. It accepts only version-1 `task_action` messages for task `pico-park` whose status is `emitted`, whose timestamp and confidence are valid, and whose action is `move_left`, `move_right`, or `jump`. Abstention, `noop`, unknown actions, malformed messages, stale actions, and disconnects leave the BCI-controlled player neutral. Every accepted `jump` message is also counted as an individual blink pulse for Blink Reversal, even when several arrive before one game update. EEG snapshots are ignored. No task classifier or usable-quality source is configured in the current interface, so BCI mode does not currently produce movement actions and the gravity puzzle cannot be activated in the current setup. The in-game BCI status reports connection, abstention, and action expiry, with neutral controls called out explicitly. Hand tracking is not available yet.
+Blink Reversal is fail-closed: connected BCI `jump` pulses reverse gravity only on that special stage. It does not also jump there; keyboard-controlled teammates can still jump away from either supporting surface. Pause consumes pending pulses, and restart, stage changes, and disconnection restore downward gravity. The interface has no configured task classifier or usable-quality source, so BCI controls currently remain neutral; no live EEG or graphical playthrough is claimed.
 
-LAN hosting/client synchronization, Lightyear integration, multi-headset input, audio, and cross-platform/live-hardware validation are not included in this first playable slice. The game has only been exercised by software tests on the available development environment; support for every target OS is not claimed.
+LAN/networking, hand tracking, multi-headset control, audio, and all-OS/live-hardware validation are not included or verified. Headless and automated tests are software-only checks.
