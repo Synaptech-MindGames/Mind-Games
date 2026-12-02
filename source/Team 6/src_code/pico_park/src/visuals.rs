@@ -3,6 +3,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::color::ColorToPacked;
 use bevy::prelude::{Assets, Color, Handle, Image, Resource};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use std::collections::HashMap;
 
 const PLAYER_PIXELS: [&str; 20] = [
     "................",
@@ -105,8 +106,19 @@ pub(crate) struct GameSprites {
     pub background: Option<Handle<Image>>,
     pub reference_levels: Vec<Handle<Image>>,
     pub reference_players: Vec<Handle<Image>>,
+    pub reference_players_left: Vec<Handle<Image>>,
+    pub reference_players_blink: Vec<Handle<Image>>,
+    pub reference_players_blink_left: Vec<Handle<Image>>,
     pub reference_key: Option<Handle<Image>>,
     pub reference_crate: Option<Handle<Image>>,
+    pub reference_buttons: HashMap<(u8, u8, bool), Handle<Image>>,
+    pub reference_moving_platform_active: Option<Handle<Image>>,
+    pub reference_moving_platform_inactive: Option<Handle<Image>>,
+    pub reference_gate: Option<Handle<Image>>,
+    pub reference_lever_on: Option<Handle<Image>>,
+    pub reference_lever_off: Option<Handle<Image>>,
+    pub reference_door_open: Option<Handle<Image>>,
+    pub reference_door_locked: Option<Handle<Image>>,
 }
 
 pub(crate) fn build_game_sprites(images: &mut Assets<Image>) -> GameSprites {
@@ -158,17 +170,53 @@ pub(crate) fn build_game_sprites(images: &mut Assets<Image>) -> GameSprites {
         .iter()
         .map(|level| images.add(reference_level_image(level)))
         .collect();
-    let reference_players = [
+    let reference_palettes = [
         Color::srgb_u8(255, 93, 93),
         Color::srgb_u8(79, 195, 247),
         Color::srgb_u8(156, 204, 101),
         Color::srgb_u8(255, 202, 40),
-    ]
-    .into_iter()
-    .map(|color| images.add(reference_player_image(color)))
-    .collect();
+    ];
+    let reference_players = reference_palettes
+        .iter()
+        .map(|&color| images.add(reference_player_image(color, 1, false)))
+        .collect();
+    let reference_players_left = reference_palettes
+        .iter()
+        .map(|&color| images.add(reference_player_image(color, -1, false)))
+        .collect();
+    let reference_players_blink = reference_palettes
+        .iter()
+        .map(|&color| images.add(reference_player_image(color, 1, true)))
+        .collect();
+    let reference_players_blink_left = reference_palettes
+        .iter()
+        .map(|&color| images.add(reference_player_image(color, -1, true)))
+        .collect();
     let reference_key = images.add(reference_key_image());
     let reference_crate = images.add(reference_crate_image());
+    let mut reference_buttons = HashMap::new();
+    for level in REFERENCE_LEVELS {
+        for button in level.buttons {
+            for pressed in [false, true] {
+                reference_buttons
+                    .entry((button.tile_width, button.required_weight, pressed))
+                    .or_insert_with(|| {
+                        images.add(reference_button_image(
+                            button.tile_width,
+                            button.required_weight,
+                            pressed,
+                        ))
+                    });
+            }
+        }
+    }
+    let reference_moving_platform_active = images.add(reference_moving_platform_image(true));
+    let reference_moving_platform_inactive = images.add(reference_moving_platform_image(false));
+    let reference_gate = images.add(reference_gate_image());
+    let reference_lever_on = images.add(reference_lever_image(true));
+    let reference_lever_off = images.add(reference_lever_image(false));
+    let reference_door_open = images.add(reference_door_image(true));
+    let reference_door_locked = images.add(reference_door_image(false));
 
     GameSprites {
         players,
@@ -179,8 +227,19 @@ pub(crate) fn build_game_sprites(images: &mut Assets<Image>) -> GameSprites {
         background: Some(background),
         reference_levels,
         reference_players,
+        reference_players_left,
+        reference_players_blink,
+        reference_players_blink_left,
         reference_key: Some(reference_key),
         reference_crate: Some(reference_crate),
+        reference_buttons,
+        reference_moving_platform_active: Some(reference_moving_platform_active),
+        reference_moving_platform_inactive: Some(reference_moving_platform_inactive),
+        reference_gate: Some(reference_gate),
+        reference_lever_on: Some(reference_lever_on),
+        reference_lever_off: Some(reference_lever_off),
+        reference_door_open: Some(reference_door_open),
+        reference_door_locked: Some(reference_door_locked),
     }
 }
 
@@ -422,17 +481,10 @@ fn blend_rect(
     height: usize,
     color: Color,
 ) {
-    let source = color.to_srgba().to_u8_array();
     for py in y.min(image_height)..y.saturating_add(height).min(image_height) {
         for px in x.min(image_width)..x.saturating_add(width).min(image_width) {
             let index = (py * image_width + px) * 4;
-            let alpha = f32::from(source[3]) / 255.0;
-            for channel in 0..3 {
-                let dest = f32::from(pixels[index + channel]);
-                pixels[index + channel] =
-                    (f32::from(source[channel]) * alpha + dest * (1.0 - alpha)) as u8;
-            }
-            pixels[index + 3] = 255;
+            blend_pixel(pixels, index, color);
         }
     }
 }
@@ -697,16 +749,24 @@ fn draw_line(
 
 fn blend_pixel(pixels: &mut [u8], index: usize, color: Color) {
     let source = color.to_srgba().to_u8_array();
-    let alpha = f32::from(source[3]) / 255.0;
-    for channel in 0..3 {
-        let destination = f32::from(pixels[index + channel]);
-        pixels[index + channel] =
-            (f32::from(source[channel]) * alpha + destination * (1.0 - alpha)) as u8;
+    let source_alpha = f32::from(source[3]) / 255.0;
+    let destination_alpha = f32::from(pixels[index + 3]) / 255.0;
+    let output_alpha = source_alpha + destination_alpha * (1.0 - source_alpha);
+    if output_alpha <= f32::EPSILON {
+        return;
     }
-    pixels[index + 3] = 255;
+    for channel in 0..3 {
+        let source_channel = f32::from(source[channel]);
+        let destination_channel = f32::from(pixels[index + channel]);
+        let output_channel = (source_channel * source_alpha
+            + destination_channel * destination_alpha * (1.0 - source_alpha))
+            / output_alpha;
+        pixels[index + channel] = output_channel.round() as u8;
+    }
+    pixels[index + 3] = (output_alpha * 255.0).round() as u8;
 }
 
-fn reference_player_image(body: Color) -> Image {
+fn reference_player_image(body: Color, facing: i8, blink: bool) -> Image {
     const WIDTH: usize = 12;
     const HEIGHT: usize = 14;
     let mut pixels = vec![0; WIDTH * HEIGHT * 4];
@@ -732,41 +792,66 @@ fn reference_player_image(body: Color) -> Image {
         1.5,
         Color::srgba(1.0, 1.0, 1.0, 0.18),
     );
-    for eye_x in [3.8, 8.2] {
-        fill_circle(
-            &mut pixels,
-            WIDTH,
-            HEIGHT,
-            eye_x,
-            4.76,
-            1.35,
-            Color::srgb_u8(16, 19, 28),
-        );
-        fill_circle(
-            &mut pixels,
-            WIDTH,
-            HEIGHT,
-            eye_x + 0.4,
-            4.36,
-            0.5,
-            Color::srgba(1.0, 1.0, 1.0, 0.9),
-        );
+    let eye_center = WIDTH as f32 / 2.0 + f32::from(facing) * 1.6;
+    if blink {
+        for left in [eye_center - 3.4, eye_center + 1.2] {
+            fill_rect(
+                &mut pixels,
+                WIDTH,
+                HEIGHT,
+                left.floor().max(0.0) as usize,
+                4,
+                3,
+                1,
+                Color::srgb_u8(16, 19, 28),
+            );
+        }
+    } else {
+        for eye_x in [eye_center - 2.2, eye_center + 2.2] {
+            fill_circle(
+                &mut pixels,
+                WIDTH,
+                HEIGHT,
+                eye_x,
+                4.76,
+                1.35,
+                Color::srgb_u8(16, 19, 28),
+            );
+            fill_circle(
+                &mut pixels,
+                WIDTH,
+                HEIGHT,
+                eye_x + f32::from(facing) * 0.4,
+                4.36,
+                0.5,
+                Color::srgba(1.0, 1.0, 1.0, 0.9),
+            );
+        }
     }
     image_from_pixels(WIDTH, HEIGHT, pixels)
 }
 
 fn reference_key_image() -> Image {
-    const WIDTH: usize = 10;
-    const HEIGHT: usize = 12;
+    const WIDTH: usize = 16;
+    const HEIGHT: usize = 16;
     let mut pixels = vec![0; WIDTH * HEIGHT * 4];
     let gold = Color::srgb_u8(255, 215, 94);
-    stroke_circle(&mut pixels, WIDTH, HEIGHT, 5.0, 4.0, 3.0, 1.8, gold);
+    fill_circle(
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        8.0,
+        8.0,
+        8.0,
+        Color::srgba(1.0, 215.0 / 255.0, 94.0 / 255.0, 0.2),
+    );
+    stroke_circle(&mut pixels, WIDTH, HEIGHT, 8.0, 6.0, 3.0, 1.8, gold);
     draw_line(
         &mut pixels,
         WIDTH,
         HEIGHT,
-        (5.0, 6.0),
-        (5.0, 11.0),
+        (8.0, 9.0),
+        (8.0, 14.0),
         1.8,
         gold,
     );
@@ -774,8 +859,8 @@ fn reference_key_image() -> Image {
         &mut pixels,
         WIDTH,
         HEIGHT,
-        (5.0, 9.0),
-        (8.0, 9.0),
+        (8.0, 13.0),
+        (11.0, 13.0),
         1.8,
         gold,
     );
@@ -827,9 +912,239 @@ fn reference_crate_image() -> Image {
     image_from_pixels(SIZE, SIZE, pixels)
 }
 
+fn reference_button_image(tile_width: u8, required_weight: u8, pressed: bool) -> Image {
+    const TILE: usize = 16;
+    const HEIGHT: usize = 10;
+    let width = usize::from(tile_width) * TILE;
+    let mut pixels = vec![0; width * HEIGHT * 4];
+    let drop = if pressed { 3 } else { 0 };
+    blend_rect(
+        &mut pixels,
+        width,
+        HEIGHT,
+        0,
+        9,
+        width,
+        2,
+        Color::srgba(0.0, 0.0, 0.0, 0.35),
+    );
+    fill_rounded_rect(
+        &mut pixels,
+        width,
+        HEIGHT,
+        1.0,
+        (4 + drop) as f32,
+        (width - 2) as f32,
+        (6 - drop) as f32,
+        2.0,
+        if pressed {
+            Color::srgb_u8(255, 178, 122)
+        } else {
+            Color::srgb_u8(199, 116, 63)
+        },
+    );
+    let pip_width = 3;
+    let gap = 2;
+    let pips = usize::from(required_weight);
+    let total = pips * pip_width + pips.saturating_sub(1) * gap;
+    let mut x = width.saturating_sub(total) / 2;
+    for _ in 0..pips {
+        let color = if pressed {
+            Color::srgb_u8(255, 243, 196)
+        } else {
+            Color::srgba(0.0, 0.0, 0.0, 0.4)
+        };
+        blend_rect(&mut pixels, width, HEIGHT, x, drop, pip_width, 2, color);
+        x += pip_width + gap;
+    }
+    image_from_pixels(width, HEIGHT, pixels)
+}
+
+fn reference_moving_platform_image(active: bool) -> Image {
+    const WIDTH: usize = 16;
+    const HEIGHT: usize = 6;
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    let body = if active {
+        Color::srgb_u8(107, 123, 168)
+    } else {
+        Color::srgb_u8(58, 64, 84)
+    };
+    let highlight_alpha = if active { 0.22 } else { 0.06 };
+    fill_rounded_rect(
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        0.0,
+        0.0,
+        WIDTH as f32,
+        HEIGHT as f32,
+        2.0,
+        body,
+    );
+    blend_rect(
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        1,
+        0,
+        WIDTH - 2,
+        1,
+        Color::srgba(1.0, 1.0, 1.0, highlight_alpha),
+    );
+    image_from_pixels(WIDTH, HEIGHT, pixels)
+}
+
+fn reference_gate_image() -> Image {
+    const WIDTH: usize = 16;
+    const HEIGHT: usize = 48;
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    fill_rounded_rect(
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        1.0,
+        0.0,
+        14.0,
+        HEIGHT as f32,
+        2.0,
+        Color::srgb_u8(79, 91, 128),
+    );
+    for y in (3..HEIGHT - 2).step_by(6) {
+        blend_rect(
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            3,
+            y,
+            WIDTH - 6,
+            1,
+            Color::srgba(1.0, 1.0, 1.0, 0.14),
+        );
+    }
+    image_from_pixels(WIDTH, HEIGHT, pixels)
+}
+
+fn reference_lever_image(on: bool) -> Image {
+    const SIZE: usize = 16;
+    let mut pixels = vec![0; SIZE * SIZE * 4];
+    let (tip_x, arm, bulb) = if on {
+        (
+            13.0,
+            Color::srgb_u8(199, 179, 255),
+            Color::srgb_u8(217, 198, 255),
+        )
+    } else {
+        (
+            3.0,
+            Color::srgb_u8(139, 147, 171),
+            Color::srgb_u8(154, 163, 189),
+        )
+    };
+    if on {
+        fill_circle(
+            &mut pixels,
+            SIZE,
+            SIZE,
+            tip_x,
+            4.0,
+            6.0,
+            Color::srgba(199.0 / 255.0, 179.0 / 255.0, 1.0, 0.25),
+        );
+    }
+    fill_rect(
+        &mut pixels,
+        SIZE,
+        SIZE,
+        4,
+        13,
+        8,
+        3,
+        Color::srgb_u8(58, 66, 88),
+    );
+    draw_line(&mut pixels, SIZE, SIZE, (8.0, 13.0), (tip_x, 4.0), 2.0, arm);
+    fill_circle(&mut pixels, SIZE, SIZE, tip_x, 4.0, 2.6, bulb);
+    image_from_pixels(SIZE, SIZE, pixels)
+}
+
+fn reference_door_image(open: bool) -> Image {
+    const WIDTH: usize = 112;
+    const HEIGHT: usize = 32;
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    let (border, fill) = if open {
+        (
+            Color::srgb_u8(110, 231, 168),
+            Color::srgba(110.0 / 255.0, 231.0 / 255.0, 168.0 / 255.0, 0.14),
+        )
+    } else {
+        (
+            Color::srgb_u8(89, 98, 126),
+            Color::srgba(1.0, 1.0, 1.0, 0.05),
+        )
+    };
+    fill_rounded_rect(
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        0.0,
+        0.0,
+        WIDTH as f32,
+        HEIGHT as f32,
+        3.0,
+        border,
+    );
+    fill_rounded_rect(
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        1.5,
+        1.5,
+        WIDTH as f32 - 3.0,
+        HEIGHT as f32 - 3.0,
+        2.0,
+        fill,
+    );
+    if open {
+        fill_rounded_rect(
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            2.0,
+            2.0,
+            WIDTH as f32 - 4.0,
+            HEIGHT as f32 - 4.0,
+            2.0,
+            Color::srgba(110.0 / 255.0, 231.0 / 255.0, 168.0 / 255.0, 0.09),
+        );
+    } else {
+        let center_x = WIDTH as f32 / 2.0;
+        let center_y = HEIGHT as f32 / 2.0;
+        stroke_circle(
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            center_x,
+            center_y - 2.0,
+            3.0,
+            1.4,
+            Color::srgb_u8(139, 147, 171),
+        );
+        fill_rect(
+            &mut pixels,
+            WIDTH,
+            HEIGHT,
+            center_x as usize - 4,
+            center_y as usize - 2,
+            8,
+            6,
+            Color::srgb_u8(139, 147, 171),
+        );
+    }
+    image_from_pixels(WIDTH, HEIGHT, pixels)
+}
+
 fn background_image() -> Image {
-    const WIDTH: usize = 700;
-    const HEIGHT: usize = 500;
+    const WIDTH: usize = 1400;
+    const HEIGHT: usize = 1000;
     let top = [22.0, 27.0, 43.0];
     let bottom = [12.0, 15.0, 24.0];
     let mut pixels = vec![0; WIDTH * HEIGHT * 4];
@@ -845,17 +1160,19 @@ fn background_image() -> Image {
             pixels[index..index + 4].copy_from_slice(&color.to_srgba().to_u8_array());
         }
     }
-    for y in (0..HEIGHT).step_by(23) {
-        for x in (0..WIDTH).step_by(23) {
-            let offset = if (y / 23) % 2 == 0 { 0 } else { 11 };
+    for (row, y) in (0..HEIGHT).step_by(46).enumerate() {
+        let offset = if row % 2 == 0 { 0 } else { 23 };
+        for x in (0..WIDTH).step_by(46) {
+            let drift_y = (x as f32 / 160.0).sin() * 6.0;
+            let dot_y = (y as f32 + drift_y).round().max(0.0) as usize;
             blend_rect(
                 &mut pixels,
                 WIDTH,
                 HEIGHT,
-                (x + offset).min(WIDTH - 1),
-                y,
-                1,
-                1,
+                (x + offset).min(WIDTH - 2),
+                dot_y.min(HEIGHT - 2),
+                2,
+                2,
                 Color::srgba(1.0, 1.0, 1.0, 0.05),
             );
         }
@@ -903,8 +1220,56 @@ mod tests {
         let image = reference_level_image(&REFERENCE_LEVELS[0]);
         assert_eq!(image.size().to_array(), [768, 256]);
         let pixels = image.data.as_ref().expect("generated terrain texture");
-        let offset = (8 * 768 + 8) * 4;
+        let offset = ((9 * 16 + 8) * 768 + 20 * 16 + 8) * 4;
         assert_eq!(&pixels[offset..offset + 4], &[40, 47, 67, 255]);
+        let empty_offset = (24 * 768 + 24) * 4;
+        assert_eq!(&pixels[empty_offset..empty_offset + 4], &[10, 13, 21, 140]);
+    }
+
+    #[test]
+    fn alpha_blending_preserves_transparency_and_composites_over_existing_pixels() {
+        let mut pixels = [0_u8; 4];
+        blend_pixel(&mut pixels, 0, Color::srgba(1.0, 0.0, 0.0, 0.5));
+        assert_eq!(pixels[3], 128);
+        assert_eq!(&pixels[..3], &[255, 0, 0]);
+        blend_pixel(&mut pixels, 0, Color::srgba(0.0, 0.0, 1.0, 0.5));
+        assert!(pixels[3] > 190);
+        assert!(pixels[0] > 70 && pixels[0] < 100);
+        assert!(pixels[2] > 150);
+    }
+
+    #[test]
+    fn reference_player_faces_and_blink_states_have_distinct_source_rasters() {
+        let right = reference_player_image(Color::srgb_u8(255, 93, 93), 1, false);
+        let left = reference_player_image(Color::srgb_u8(255, 93, 93), -1, false);
+        let blink = reference_player_image(Color::srgb_u8(255, 93, 93), 1, true);
+        assert_ne!(right.data.as_ref(), left.data.as_ref());
+        assert_ne!(right.data.as_ref(), blink.data.as_ref());
+    }
+
+    #[test]
+    fn reference_mechanic_images_match_source_canvas_geometry() {
+        assert_eq!(
+            reference_button_image(1, 1, false).size().to_array(),
+            [16, 10]
+        );
+        assert_eq!(
+            reference_button_image(2, 2, true).size().to_array(),
+            [32, 10]
+        );
+        assert_eq!(
+            reference_moving_platform_image(true).size().to_array(),
+            [16, 6]
+        );
+        assert_eq!(
+            reference_moving_platform_image(false).size().to_array(),
+            [16, 6]
+        );
+        assert_eq!(reference_gate_image().size().to_array(), [16, 48]);
+        assert_eq!(reference_lever_image(true).size().to_array(), [16, 16]);
+        assert_eq!(reference_lever_image(false).size().to_array(), [16, 16]);
+        assert_eq!(reference_door_image(true).size().to_array(), [112, 32]);
+        assert_eq!(reference_door_image(false).size().to_array(), [112, 32]);
     }
 
     #[test]
@@ -953,10 +1318,45 @@ mod tests {
                 .unwrap()
                 .size()
                 .to_array(),
-            [700, 500]
+            [1400, 1000]
+        );
+        assert_eq!(
+            images
+                .get(sprites.reference_moving_platform_active.as_ref().unwrap())
+                .unwrap()
+                .size()
+                .to_array(),
+            [16, 6]
+        );
+        assert_eq!(
+            images
+                .get(sprites.reference_gate.as_ref().unwrap())
+                .unwrap()
+                .size()
+                .to_array(),
+            [16, 48]
+        );
+        assert_eq!(
+            images
+                .get(sprites.reference_door_locked.as_ref().unwrap())
+                .unwrap()
+                .size()
+                .to_array(),
+            [112, 32]
         );
         assert_eq!(sprites.reference_levels.len(), REFERENCE_LEVELS.len());
         assert_eq!(sprites.reference_players.len(), 4);
+        assert_eq!(sprites.reference_players_left.len(), 4);
+        assert_eq!(sprites.reference_players_blink.len(), 4);
+        assert_eq!(sprites.reference_players_blink_left.len(), 4);
+        assert_eq!(
+            images
+                .get(sprites.reference_buttons.get(&(2, 2, false)).unwrap())
+                .unwrap()
+                .size()
+                .to_array(),
+            [32, 10]
+        );
         assert_eq!(
             images
                 .get(&sprites.reference_players[0])
@@ -971,7 +1371,7 @@ mod tests {
                 .unwrap()
                 .size()
                 .to_array(),
-            [10, 12]
+            [16, 16]
         );
         assert_eq!(
             images

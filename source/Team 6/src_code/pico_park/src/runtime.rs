@@ -21,6 +21,8 @@ use leafwing_input_manager::prelude::*;
 use std::time::{Duration, Instant};
 
 const PLAYER_SIZE: Vec2 = Vec2::new(12.0, 14.0);
+const ROPE_SEGMENTS_PER_LINK: u8 = 8;
+const MAX_ROPE_LINKS: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
@@ -78,6 +80,15 @@ enum PlayerControl {
 #[derive(Component, Default)]
 struct Grounded(bool);
 
+#[derive(Component)]
+struct Facing(i8);
+
+impl Default for Facing {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
 #[derive(Component, Default)]
 struct PlayerMotorState(JumpAssistState);
 
@@ -129,6 +140,7 @@ struct SwitchState {
 
 #[derive(Component, Clone, Copy)]
 struct PressurePlate {
+    tile_width: u8,
     required_weight: u8,
     size: Vec2,
 }
@@ -150,6 +162,12 @@ struct MovingPlatformRuntime {
     points: Vec<Vec2>,
     next_index: usize,
     direction: isize,
+}
+
+#[derive(Component, Clone, Copy)]
+struct RopeSegment {
+    gap: u8,
+    segment: u8,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -256,6 +274,12 @@ impl Plugin for PicoParkPlugin {
                     update_hud,
                 )
                     .chain(),
+            )
+            .add_systems(
+                Update,
+                update_rope_visuals
+                    .after(update_reference_carry)
+                    .before(update_player_visuals),
             );
     }
 }
@@ -312,6 +336,7 @@ fn setup_game(
                 control,
             },
             Grounded::default(),
+            Facing::default(),
             PlayerMotorState::default(),
             CarryState::default(),
             PlayerInputState::default(),
@@ -443,6 +468,22 @@ fn spawn_reference_level(
             },
             Transform::from_xyz(0.0, 0.0, -2.0),
         ));
+    }
+    if !headless && level.rope {
+        for gap in 0..MAX_ROPE_LINKS {
+            for segment in 0..ROPE_SEGMENTS_PER_LINK {
+                commands.spawn((
+                    LevelObject,
+                    RopeSegment { gap, segment },
+                    Visibility::Hidden,
+                    Sprite::from_color(
+                        Color::srgba(226.0 / 255.0, 200.0 / 255.0, 150.0 / 255.0, 0.85),
+                        Vec2::splat(1.6),
+                    ),
+                    Transform::from_xyz(0.0, 0.0, 1.5),
+                ));
+            }
+        }
     }
     for (tile_y, row) in level.grid.iter().enumerate() {
         let tiles = row.as_bytes();
@@ -580,19 +621,28 @@ fn spawn_key(
         Transform::from_xyz(position.x, position.y, 1.0),
     ));
     if !headless {
-        let image = if size == Vec2::new(10.0, 12.0) {
+        let is_reference_key = size == Vec2::new(10.0, 12.0);
+        let image = if is_reference_key {
             sprites.reference_key.as_ref().or(sprites.key.as_ref())
         } else {
             sprites.key.as_ref()
         };
+        let sprite_size = if is_reference_key {
+            Vec2::splat(16.0)
+        } else {
+            size
+        };
         if let Some(image) = image {
             key.insert(Sprite {
                 image: image.clone(),
-                custom_size: Some(size),
+                custom_size: Some(sprite_size),
                 ..default()
             });
         } else {
-            key.insert(Sprite::from_color(Color::srgb(1.0, 0.78, 0.15), size));
+            key.insert(Sprite::from_color(
+                Color::srgb(1.0, 0.78, 0.15),
+                sprite_size,
+            ));
         }
     }
 }
@@ -982,6 +1032,7 @@ fn spawn_reference_objects(
         let mut plate = commands.spawn((
             LevelObject,
             PressurePlate {
+                tile_width: button.tile_width,
                 required_weight: button.required_weight,
                 size,
             },
@@ -992,8 +1043,17 @@ fn spawn_reference_objects(
             },
             Transform::from_xyz(center.x, center.y, 0.5),
         ));
-        if !headless {
-            plate.insert(Sprite::from_color(Color::srgb(0.93, 0.63, 0.24), size));
+        if !headless
+            && let Some(image) =
+                sprites
+                    .reference_buttons
+                    .get(&(button.tile_width, button.required_weight, false))
+        {
+            plate.insert(Sprite {
+                image: image.clone(),
+                custom_size: Some(Vec2::new(size.x, 10.0)),
+                ..default()
+            });
         }
     }
     for lever in level.levers {
@@ -1015,14 +1075,18 @@ fn spawn_reference_objects(
             Transform::from_xyz(center.x, center.y, 0.6),
         ));
         if !headless {
-            entity.insert(Sprite::from_color(
-                if lever.starts_on {
-                    Color::srgb(0.31, 0.81, 0.52)
-                } else {
-                    Color::srgb(0.78, 0.44, 0.27)
-                },
-                size,
-            ));
+            let image = if lever.starts_on {
+                sprites.reference_lever_on.as_ref()
+            } else {
+                sprites.reference_lever_off.as_ref()
+            };
+            if let Some(image) = image {
+                entity.insert(Sprite {
+                    image: image.clone(),
+                    custom_size: Some(size),
+                    ..default()
+                });
+            }
         }
     }
     for moving in level.moving_platforms {
@@ -1058,7 +1122,7 @@ fn spawn_reference_objects(
             Transform::from_xyz(start.x, start.y, 0.9),
         ));
         if !headless {
-            if let Some(image) = &sprites.platform {
+            if let Some(image) = &sprites.reference_moving_platform_active {
                 entity.insert(Sprite {
                     image: image.clone(),
                     custom_size: Some(size),
@@ -1070,7 +1134,7 @@ fn spawn_reference_objects(
                     ..default()
                 });
             } else {
-                entity.insert(Sprite::from_color(Color::srgb(0.28, 0.35, 0.46), size));
+                entity.insert(Sprite::from_color(Color::srgb_u8(107, 123, 168), size));
             }
         }
     }
@@ -1095,7 +1159,20 @@ fn spawn_reference_objects(
             Transform::from_xyz(center.x, center.y, 0.8),
         ));
         if !headless {
-            entity.insert(Sprite::from_color(Color::srgb(0.35, 0.39, 0.50), size));
+            if let Some(image) = &sprites.reference_gate {
+                entity.insert(Sprite {
+                    image: image.clone(),
+                    custom_size: Some(size),
+                    image_mode: SpriteImageMode::Tiled {
+                        tile_x: true,
+                        tile_y: false,
+                        stretch_value: 1.0,
+                    },
+                    ..default()
+                });
+            } else {
+                entity.insert(Sprite::from_color(Color::srgb_u8(79, 91, 128), size));
+            }
         }
     }
 }
@@ -1136,15 +1213,20 @@ fn spawn_platform(
 fn move_reference_platforms(
     time: Res<Time<Fixed>>,
     progress: Res<GameProgress>,
+    sprites: Res<GameSprites>,
     switches: Query<&SwitchState>,
-    mut platforms: Query<(&mut Transform, &mut MovingPlatformRuntime)>,
+    mut platforms: Query<(
+        &mut Transform,
+        &mut MovingPlatformRuntime,
+        Option<&mut Sprite>,
+    )>,
 ) {
     let level = &LEVELS[progress.level_index.min(LEVELS.len() - 1)];
     if !progress.started || progress.paused || level.reference.is_none() {
         return;
     }
     let step_scale = 60.0 * time.delta_secs();
-    for (mut transform, mut platform) in &mut platforms {
+    for (mut transform, mut platform, sprite) in &mut platforms {
         if platform.points.len() < 2 {
             continue;
         }
@@ -1162,6 +1244,16 @@ fn move_reference_platforms(
                 .iter()
                 .all(|id| switches.iter().any(|state| state.id == *id && state.active))
         };
+        if let Some(mut sprite) = sprite {
+            let image = if links_active {
+                sprites.reference_moving_platform_active.as_ref()
+            } else {
+                sprites.reference_moving_platform_inactive.as_ref()
+            };
+            if let Some(image) = image {
+                sprite.image = image.clone();
+            }
+        }
         if !links_active {
             continue;
         }
@@ -1413,8 +1505,10 @@ fn apply_player_input(
     }
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_reference_mechanics(
     progress: Res<GameProgress>,
+    sprites: Res<GameSprites>,
     mut commands: Commands,
     mut players: Query<
         (
@@ -1431,6 +1525,7 @@ fn update_reference_mechanics(
         &mut SwitchState,
         Option<&PressurePlate>,
         Option<&Lever>,
+        Option<&mut Sprite>,
     )>,
     mut gates: Query<(Entity, &mut GateState, &mut Visibility)>,
     one_way_platforms: Query<Entity, With<OneWayPlatform>>,
@@ -1457,7 +1552,7 @@ fn update_reference_mechanics(
         .collect();
 
     let mut consumed_interactions = Vec::new();
-    for (transform, mut state, pressure_plate, lever) in &mut switches {
+    for (transform, mut state, pressure_plate, lever, sprite) in &mut switches {
         let position = transform.translation.truncate();
         if let Some(plate) = pressure_plate {
             let player_weight = player_positions
@@ -1490,6 +1585,29 @@ fn update_reference_mechanics(
                 consumed_interactions.extend(toggled_by);
             }
         }
+        if let Some(mut sprite) = sprite {
+            let image = if let Some(plate) = pressure_plate {
+                sprites.reference_buttons.get(&(
+                    plate.tile_width,
+                    plate.required_weight,
+                    state.active,
+                ))
+            } else if lever.is_some() {
+                if state.active {
+                    sprites.reference_lever_on.as_ref()
+                } else {
+                    sprites.reference_lever_off.as_ref()
+                }
+            } else {
+                None
+            };
+            if let Some(image) = image {
+                sprite.image = image.clone();
+            }
+            if let Some(plate) = pressure_plate {
+                sprite.custom_size = Some(Vec2::new(plate.size.x, 10.0));
+            }
+        }
     }
     for (entity, _, mut input, _) in &mut players {
         if consumed_interactions.contains(&entity) {
@@ -1505,13 +1623,13 @@ fn update_reference_mechanics(
             links.iter().any(|id| {
                 switches
                     .iter()
-                    .any(|(_, state, _, _)| state.id == *id && state.active)
+                    .any(|(_, state, _, _, _)| state.id == *id && state.active)
             })
         } else {
             links.iter().all(|id| {
                 switches
                     .iter()
-                    .any(|(_, state, _, _)| state.id == *id && state.active)
+                    .any(|(_, state, _, _, _)| state.id == *id && state.active)
             })
         };
         let open = if gate.definition.inverted {
@@ -1665,6 +1783,54 @@ fn update_reference_carry(
     }
 }
 
+fn update_rope_visuals(
+    progress: Res<GameProgress>,
+    players: Query<(&Player, &Transform, Option<&CarriedBy>)>,
+    mut segments: Query<
+        (&RopeSegment, &mut Transform, &mut Sprite, &mut Visibility),
+        Without<Player>,
+    >,
+) {
+    let rope_enabled = progress.started
+        && LEVELS[progress.level_index.min(LEVELS.len() - 1)]
+            .reference
+            .is_some_and(|reference| reference.rope);
+    let mut chain: Vec<(u8, Vec2)> = players
+        .iter()
+        .filter_map(|(player, transform, carried_by)| {
+            carried_by
+                .is_none()
+                .then_some((player.slot, transform.translation.truncate()))
+        })
+        .collect();
+    chain.sort_unstable_by_key(|(slot, _)| *slot);
+
+    for (segment, mut transform, mut sprite, mut visibility) in &mut segments {
+        let gap = usize::from(segment.gap);
+        if !rope_enabled || gap + 1 >= chain.len() {
+            *visibility = Visibility::Hidden;
+            continue;
+        }
+        let start = chain[gap].1;
+        let end = chain[gap + 1].1;
+        let t0 = f32::from(segment.segment) / f32::from(ROPE_SEGMENTS_PER_LINK);
+        let t1 = f32::from(segment.segment + 1) / f32::from(ROPE_SEGMENTS_PER_LINK);
+        let from = source_rope_point(start, end, t0);
+        let to = source_rope_point(start, end, t1);
+        let delta = to - from;
+        transform.translation = ((from + to) * 0.5).extend(1.5);
+        transform.rotation = Quat::from_rotation_z(delta.y.atan2(delta.x));
+        sprite.custom_size = Some(Vec2::new(delta.length().max(1.0), 1.6));
+        *visibility = Visibility::Inherited;
+    }
+}
+
+fn source_rope_point(start: Vec2, end: Vec2, amount: f32) -> Vec2 {
+    let control = (start + end) * 0.5 + Vec2::new(0.0, -5.0);
+    let inverse = 1.0 - amount;
+    start * inverse * inverse + control * (2.0 * inverse * amount) + end * amount * amount
+}
+
 fn animate_key(time: Res<Time>, mut keys: Query<(&FloatingKey, &mut Transform)>) {
     for (animation, mut transform) in &mut keys {
         let wave = time.elapsed_secs() * 2.4 + animation.phase;
@@ -1673,26 +1839,59 @@ fn animate_key(time: Res<Time>, mut keys: Query<(&FloatingKey, &mut Transform)>)
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn update_player_visuals(
+    progress: Res<GameProgress>,
+    sprites: Res<GameSprites>,
     mut players: Query<
         (
+            &Player,
             &Grounded,
             &PlayerInputState,
+            &LinearVelocity,
+            &mut Facing,
             &mut Sprite,
             Option<&CarriedBy>,
         ),
         With<Player>,
     >,
 ) {
-    for (grounded, input, mut sprite, carried_by) in &mut players {
+    let is_reference = LEVELS[progress.level_index.min(LEVELS.len() - 1)]
+        .reference
+        .is_some();
+    for (player, grounded, input, velocity, mut facing, mut sprite, carried_by) in &mut players {
         if input.direction != 0 {
+            facing.0 = input.direction.signum();
+        }
+        if is_reference {
+            let blink = !grounded.0 && carried_by.is_none() && velocity.0.y > 120.0;
+            let image = match (facing.0 < 0, blink) {
+                (false, false) => sprites.reference_players.get(player.slot as usize),
+                (true, false) => sprites.reference_players_left.get(player.slot as usize),
+                (false, true) => sprites.reference_players_blink.get(player.slot as usize),
+                (true, true) => sprites
+                    .reference_players_blink_left
+                    .get(player.slot as usize),
+            };
+            if let Some(image) = image {
+                sprite.image = image.clone();
+            }
+            sprite.flip_x = false;
+        } else if input.direction != 0 {
             sprite.flip_x = input.direction < 0;
         }
-        sprite.custom_size = Some(if carried_by.is_some() || grounded.0 {
-            PLAYER_SIZE
+
+        let speed_x = (velocity.0.x.abs() / 60.0).min(4.0);
+        let speed_y = (velocity.0.y.abs() / 60.0 / 6.0).min(1.0);
+        let (scale_x, scale_y) = if grounded.0 || carried_by.is_some() {
+            (
+                1.0 + (speed_x * 0.03).min(0.12),
+                1.0 - (speed_x * 0.02).min(0.12),
+            )
         } else {
-            Vec2::new(31.0, 48.0)
-        });
+            (1.0 - speed_y * 0.16, 1.0 + speed_y * 0.2)
+        };
+        sprite.custom_size = Some(Vec2::new(PLAYER_SIZE.x * scale_x, PLAYER_SIZE.y * scale_y));
     }
 }
 
@@ -1896,6 +2095,7 @@ fn collect_key(
 
 fn check_goal(
     mut progress: ResMut<GameProgress>,
+    sprites: Res<GameSprites>,
     players: Query<&Transform, With<Player>>,
     goals: Query<(&Transform, &GoalDoor)>,
     switches: Query<&SwitchState>,
@@ -1918,11 +2118,23 @@ fn check_goal(
         .iter()
         .all(|id| switches.iter().any(|state| state.id == *id && state.active));
     for mut sprite in &mut door_sprites {
-        sprite.color = if key_ready && links_ready {
-            Color::srgb(0.22, 0.77, 0.43)
+        if level.reference.is_some() {
+            let image = if key_ready && links_ready {
+                sprites.reference_door_open.as_ref()
+            } else {
+                sprites.reference_door_locked.as_ref()
+            };
+            if let Some(image) = image {
+                sprite.image = image.clone();
+                sprite.color = Color::WHITE;
+            }
         } else {
-            Color::srgb(0.75, 0.24, 0.34)
-        };
+            sprite.color = if key_ready && links_ready {
+                Color::srgb(0.22, 0.77, 0.43)
+            } else {
+                Color::srgb(0.75, 0.24, 0.34)
+            };
+        }
     }
     if progress.won {
         return;
@@ -2864,11 +3076,13 @@ mod tests {
                     level_index: 2,
                     ..default()
                 })
+                .insert_resource(GameSprites::default())
                 .add_systems(Update, update_reference_mechanics);
             let button_entity = app
                 .world_mut()
                 .spawn((
                     PressurePlate {
+                        tile_width: button.tile_width,
                         required_weight: button.required_weight,
                         size: plate_size,
                     },
@@ -2989,6 +3203,15 @@ mod tests {
         let thrown_velocity = app.world().get::<LinearVelocity>(carried).unwrap().0;
         assert!(thrown_velocity.x > 0.0);
         assert!(thrown_velocity.y > 0.0);
+    }
+
+    #[test]
+    fn source_rope_curve_meets_players_and_places_control_point_five_pixels_downward() {
+        let start = Vec2::new(10.0, 20.0);
+        let end = Vec2::new(50.0, 20.0);
+        assert_eq!(source_rope_point(start, end, 0.0), start);
+        assert_eq!(source_rope_point(start, end, 1.0), end);
+        assert_eq!(source_rope_point(start, end, 0.5), Vec2::new(30.0, 17.5));
     }
 
     #[test]
