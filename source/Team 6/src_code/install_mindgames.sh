@@ -7,6 +7,7 @@ fi
 
 _mg_install() {
     local script_path script_dir interface_dir python_command python_exe pipx_bin_dir
+    local -a pipx_command
     python_command="${PYTHON:-python3.13}"
 
     if [ -f "$PWD/interface/pyproject.toml" ]; then
@@ -45,23 +46,35 @@ _mg_install() {
         echo "Could not determine the Python 3.13 executable." >&2
         return 1
     fi
-    if ! "$python_exe" -m pipx --version >/dev/null 2>&1; then
-        echo "Installing pipx for the current user..."
-        if ! "$python_exe" -m pip install --user --upgrade pipx; then
-            echo "Could not install pipx. Check Python/pip access and retry." >&2
+    if "$python_exe" -m pipx --version >/dev/null 2>&1; then
+        pipx_command=("$python_exe" -m pipx)
+    elif command -v pipx >/dev/null 2>&1; then
+        pipx_command=(pipx)
+    elif command -v brew >/dev/null 2>&1; then
+        echo "Installing pipx with Homebrew..."
+        if ! brew install pipx; then
+            echo "Could not install pipx with Homebrew." >&2
             return 1
         fi
+        if ! command -v pipx >/dev/null 2>&1; then
+            echo "Homebrew installed pipx, but it is not available in PATH." >&2
+            return 1
+        fi
+        pipx_command=(pipx)
+    else
+        echo "pipx is required. Install it with your package manager, then rerun this script." >&2
+        return 1
     fi
 
-    if ! "$python_exe" -m pipx ensurepath --force; then
+    if ! "${pipx_command[@]}" ensurepath --force; then
         echo "Could not add pipx's application directory to your user PATH." >&2
         return 1
     fi
-    if ! "$python_exe" -m pipx install --python "$python_exe" --editable --force "$interface_dir"; then
+    if ! "${pipx_command[@]}" install --python "$python_exe" --editable --force "$interface_dir"; then
         echo "Could not install the Team 6 mindgames command." >&2
         return 1
     fi
-    if ! pipx_bin_dir="$("$python_exe" -m pipx environment --value PIPX_BIN_DIR)"; then
+    if ! pipx_bin_dir="$("${pipx_command[@]}" environment --value PIPX_BIN_DIR)"; then
         echo "Could not determine pipx's application directory." >&2
         return 1
     fi
