@@ -28,10 +28,17 @@ pipx ensurepath
 
 On other platforms, install pipx using the platform's recommended package manager, then run `pipx ensurepath`.
 
-From a new terminal in this interface directory:
+From a new terminal in this interface directory, install the editable package with Python 3.13:
 
 ```sh
-pipx install --python "$(command -v python3.13)" --editable ".[dev]"
+pipx install --python python3.13 --editable ".[dev]"
+```
+
+On Windows PowerShell, resolve the Python 3.13 executable with the launcher:
+
+```powershell
+$python = py -3.13 -c "import sys; print(sys.executable)"
+pipx install --python $python --editable ".[dev]"
 ```
 
 For one-step setup from `source/Team 6/src_code`, use the invocation for your shell:
