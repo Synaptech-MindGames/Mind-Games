@@ -80,13 +80,11 @@ _mg_install() {
 import json
 import sys
 
-metadata = (
-    json.load(sys.stdin)
-    .get("venvs", {})
-    .get("mindgames-team6-interface", {})
-    .get("metadata", {})
-)
-print(metadata.get("python_version", ""))
+metadata = json.load(sys.stdin).get("venvs", {}).get("mindgames-team6-interface")
+if metadata is None:
+    print("not-installed")
+else:
+    print(metadata.get("metadata", {}).get("python_version", "unknown"))
 '
     )"; then
         echo "Could not identify the Python version for the installed mindgames package." >&2
@@ -101,7 +99,7 @@ print(metadata.get("python_version", ""))
                 return 1
             fi
             ;;
-        "")
+        "not-installed")
             if ! "${pipx_command[@]}" install --python "$python_exe" --editable "$interface_dir"; then
                 echo "Could not install the Team 6 mindgames command." >&2
                 return 1
