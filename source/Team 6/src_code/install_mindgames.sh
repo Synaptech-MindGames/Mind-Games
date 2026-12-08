@@ -7,6 +7,7 @@ fi
 
 _mg_install() {
     local script_path script_dir interface_dir python_command python_exe pipx_bin_dir
+    local pipx_list_json pipx_python_version
     local -a pipx_command
     python_command="${PYTHON:-python3.13}"
 
@@ -70,10 +71,53 @@ _mg_install() {
         echo "Could not add pipx's application directory to your user PATH." >&2
         return 1
     fi
-    if ! "${pipx_command[@]}" install --python "$python_exe" --editable --force "$interface_dir"; then
-        echo "Could not install the Team 6 mindgames command." >&2
+    if ! pipx_list_json="$("${pipx_command[@]}" list --json)"; then
+        echo "Could not inspect pipx installations." >&2
         return 1
     fi
+    if ! pipx_python_version="$(
+        printf '%s' "$pipx_list_json" | "$python_exe" -c '
+import json
+import sys
+
+metadata = (
+    json.load(sys.stdin)
+    .get("venvs", {})
+    .get("mindgames-team6-interface", {})
+    .get("metadata", {})
+)
+print(metadata.get("python_version", ""))
+'
+    )"; then
+        echo "Could not identify the Python version for the installed mindgames package." >&2
+        return 1
+    fi
+
+    # pipx ignores --python with --force on existing environments.
+    case "$pipx_python_version" in
+        "Python 3.13."*)
+            if ! "${pipx_command[@]}" install --editable --force "$interface_dir"; then
+                echo "Could not refresh the Team 6 mindgames installation." >&2
+                return 1
+            fi
+            ;;
+        "")
+            if ! "${pipx_command[@]}" install --python "$python_exe" --editable "$interface_dir"; then
+                echo "Could not install the Team 6 mindgames command." >&2
+                return 1
+            fi
+            ;;
+        *)
+            if ! "${pipx_command[@]}" reinstall mindgames-team6-interface --python "$python_exe"; then
+                echo "Could not reinstall the Team 6 interface with Python 3.13." >&2
+                return 1
+            fi
+            if ! "${pipx_command[@]}" install --editable --force "$interface_dir"; then
+                echo "Could not refresh the Team 6 mindgames installation." >&2
+                return 1
+            fi
+            ;;
+    esac
     if ! pipx_bin_dir="$("${pipx_command[@]}" environment --value PIPX_BIN_DIR)"; then
         echo "Could not determine pipx's application directory." >&2
         return 1
